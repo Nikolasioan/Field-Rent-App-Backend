@@ -48,7 +48,7 @@ async def test_review_rating_reply_flow(client: AsyncClient):
     await client.put(f"{API}/companies/{cid}/reviews/mine", headers=bob["headers"], json={"rating": 4})
 
     summary = (await client.get(f"{API}/companies/{cid}/reviews/summary", headers=alice["headers"])).json()
-    assert summary["rating_count"] == 2 and summary["rating_avg"] == "4.50"
+    assert summary["rating_count"] == 2 and summary["rating_avg"] == 4.5
     assert summary["distribution"]["5"] == 1 and summary["my_review"]["rating"] == 5 and summary["can_review"]
 
     review_id = r1.json()["id"]
@@ -65,7 +65,7 @@ async def test_review_rating_reply_flow(client: AsyncClient):
 
     await client.delete(f"{API}/companies/{cid}/reviews/mine", headers=bob["headers"])
     company = (await client.get(f"{API}/companies/{cid}")).json()
-    assert company["rating_count"] == 1 and company["rating_avg"] == "5.00"
+    assert company["rating_count"] == 1 and company["rating_avg"] == 5.0
 
 
 async def test_owner_cannot_review_own_company(client: AsyncClient):

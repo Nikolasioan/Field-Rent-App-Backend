@@ -142,11 +142,11 @@ class OwnerBookingsQuery(RequestModel):
 
 class DashboardOut(ResponseModel):
     today_bookings: int
-    upcoming_7_days: int
-    bookings_30_days: int
-    revenue_30_days_cents: int
-    cancellations_30_days: int
-    occupancy_7_days_percent: float  # booked slot-time / offered slot-time over the next 7 days
+    upcoming_week: int
+    bookings_month: int
+    revenue_month_cents: int
+    cancellations_month: int
+    occupancy_week_percent: float  # booked slot-time / offered slot-time over the next 7 days
     currency: str
     rating_avg: float
     rating_count: int

@@ -245,7 +245,7 @@ def _summary(
         address=company.address,
         logo_url=media_url(company.logo_path),
         cover_url=media_url(company.cover_path),
-        rating_avg=company.rating_avg,
+        rating_avg=float(company.rating_avg),
         rating_count=company.rating_count,
         sports=sorted(Sport(s) for s in (sports or [])),
         min_price_cents=min_price,

@@ -190,7 +190,7 @@ async def test_owner_views_creates_and_cancels_bookings(client: AsyncClient):
     assert paid.json()["payment_status"] == "paid"
 
     dash = (await client.get(f"{API}/owner/companies/{cid}/dashboard", headers=h)).json()
-    assert dash["upcoming_7_days"] == 1 and dash["occupancy_7_days_percent"] > 0
+    assert dash["upcoming_week"] == 1 and dash["occupancy_week_percent"] > 0
 
 
 async def test_owner_cannot_book_own_field_as_player(client: AsyncClient):
@@ -222,3 +222,19 @@ async def test_online_payment_requires_connected_company(client: AsyncClient):
     payload = {**_booking(venue["field"]["id"], local_dt(next_weekday_date(), 18)), "payment_method": "online"}
     resp = await client.post(f"{API}/bookings", headers=player["headers"], json=payload)
     assert resp.status_code == 422 and resp.json()["error"]["code"] == "payment_method_unavailable"
+
+
+async def test_owner_sees_availability_of_hidden_field(client: AsyncClient):
+    venue = await setup_venue(client)
+    fid = venue["field"]["id"]
+    day = next_weekday_date().isoformat()
+    resp = await client.patch(f"{API}/owner/fields/{fid}", headers=venue["h"], json={"is_active": False})
+    assert resp.status_code == 200
+    assert (await client.get(f"{API}/fields/{fid}/availability", params={"date": day})).status_code == 404
+    owner_view = await client.get(f"{API}/owner/fields/{fid}/availability", params={"date": day}, headers=venue["h"])
+    assert owner_view.status_code == 200 and len(owner_view.json()["slots"]) == 15
+    stranger = await register(client, account_type="owner", phone="+30 690 1111111")
+    other = await client.get(
+        f"{API}/owner/fields/{fid}/availability", params={"date": day}, headers=stranger["headers"]
+    )
+    assert other.status_code == 404

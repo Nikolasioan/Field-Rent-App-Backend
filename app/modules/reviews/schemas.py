@@ -1,6 +1,5 @@
 import uuid
 from datetime import datetime
-from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated
 
@@ -39,7 +38,7 @@ class ReviewOut(ResponseModel):
 
 
 class ReviewSummaryOut(ResponseModel):
-    rating_avg: Decimal
+    rating_avg: float
     rating_count: int
     distribution: dict[int, int]  # stars -> number of reviews
     my_review: ReviewOut | None

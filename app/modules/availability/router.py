@@ -47,6 +47,15 @@ async def get_schedule(field_id: uuid.UUID, owner: CurrentOwner, session: Sessio
     return await service.get_schedule(session, await get_owned_field(session, field_id, owner))
 
 
+@owner_router.get("/fields/{field_id}/availability", response_model=DayAvailabilityOut)
+async def owner_day_availability(
+    field_id: uuid.UUID, day: Annotated[date, Query(alias="date")], owner: CurrentOwner, session: SessionDep
+) -> DayAvailabilityOut:
+    """Same as the public endpoint, but also works for hidden venues/fields (previews, manual bookings)."""
+    field = await get_owned_field(session, field_id, owner)
+    return await service.get_day_availability(session, field, day)
+
+
 @owner_router.post("/fields/{field_id}/rules", response_model=RuleOut, status_code=status.HTTP_201_CREATED)
 async def create_rule(field_id: uuid.UUID, data: RuleIn, owner: CurrentOwner, session: SessionDep) -> RuleOut:
     field = await get_owned_field(session, field_id, owner, for_update=True)

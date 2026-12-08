@@ -1,6 +1,5 @@
 import uuid
 import zoneinfo
-from decimal import Decimal
 from typing import Annotated
 
 from pydantic import AnyHttpUrl, EmailStr, StringConstraints, field_validator
@@ -98,7 +97,7 @@ class CompanySummaryOut(ResponseModel):
     address: str
     logo_url: str | None
     cover_url: str | None
-    rating_avg: Decimal
+    rating_avg: float
     rating_count: int
     sports: list[Sport]
     min_price_cents: int | None

@@ -65,7 +65,7 @@ async def summary(session: AsyncSession, company_id: uuid.UUID, user: User | Non
         my_review = _out(mine, user.full_name, user) if mine else None
         can_review = await _has_completed_booking(session, company_id, user.id)
     return ReviewSummaryOut(
-        rating_avg=company.rating_avg,
+        rating_avg=float(company.rating_avg),
         rating_count=company.rating_count,
         distribution=distribution,
         my_review=my_review,

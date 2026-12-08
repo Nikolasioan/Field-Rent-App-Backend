@@ -68,11 +68,11 @@ async def company_dashboard(session: AsyncSession, company: Company) -> Dashboar
 
     return DashboardOut(
         today_bookings=today_count,
-        upcoming_7_days=upcoming,
-        bookings_30_days=recent,
-        revenue_30_days_cents=revenue,
-        cancellations_30_days=cancellations,
-        occupancy_7_days_percent=round(min(100.0, booked / offered * 100), 1) if offered else 0.0,
+        upcoming_week=upcoming,
+        bookings_month=recent,
+        revenue_month_cents=revenue,
+        cancellations_month=cancellations,
+        occupancy_week_percent=round(min(100.0, booked / offered * 100), 1) if offered else 0.0,
         currency=get_settings().currency,
         rating_avg=float(company.rating_avg),
         rating_count=company.rating_count,
