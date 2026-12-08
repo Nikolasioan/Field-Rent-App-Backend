@@ -1,0 +1,294 @@
+import uuid
+from collections.abc import Sequence
+from enum import StrEnum
+from typing import Any
+
+from sqlalchemy import Select, and_, distinct, func, literal, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.core.config import get_settings
+from app.core.errors import NotFound, ValidationFailed
+from app.core.schemas import Page, PageParams
+from app.modules.companies.models import Company
+from app.modules.companies.schemas import (
+    CompanyContactOut,
+    CompanyCreate,
+    CompanyDetailOut,
+    CompanySummaryOut,
+    CompanyUpdate,
+    OwnerCompanyOut,
+)
+from app.modules.favorites.models import Favorite
+from app.modules.fields.models import Field, Sport
+from app.modules.fields.service import field_out
+from app.modules.media.storage import delete_image, media_url
+from app.modules.users.models import User, UserRole
+
+
+class CompanySort(StrEnum):
+    RECOMMENDED = "recommended"
+    RATING = "rating"
+    DISTANCE = "distance"
+    PRICE = "price"
+    NAME = "name"
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _distance_km(lat: float, lng: float) -> Any:
+    """Great-circle distance (haversine via spherical law of cosines), in km."""
+    rlat, rlng = func.radians(literal(lat)), func.radians(literal(lng))
+    clat, clng = func.radians(Company.latitude), func.radians(Company.longitude)
+    cos_angle = func.cos(rlat) * func.cos(clat) * func.cos(clng - rlng) + func.sin(rlat) * func.sin(clat)
+    return 6371.0 * func.acos(func.least(1.0, func.greatest(-1.0, cos_angle)))
+
+
+async def search_companies(
+    session: AsyncSession,
+    *,
+    page: PageParams,
+    user: User | None,
+    query: str | None = None,
+    city: str | None = None,
+    sport: Sport | None = None,
+    lat: float | None = None,
+    lng: float | None = None,
+    radius_km: float | None = None,
+    min_rating: float | None = None,
+    sort: CompanySort = CompanySort.RECOMMENDED,
+    favorites_only: bool = False,
+) -> Page[CompanySummaryOut]:
+    fields_agg = (
+        select(
+            Field.company_id.label("company_id"),
+            func.array_agg(distinct(Field.sport)).label("sports"),
+            func.min(Field.base_price_cents).label("min_price"),
+        )
+        .where(Field.is_active.is_(True))
+        .group_by(Field.company_id)
+    )
+    if sport is not None:
+        fields_agg = fields_agg.having(func.bool_or(Field.sport == sport))
+    agg = fields_agg.subquery()
+
+    has_location = lat is not None and lng is not None
+    distance = _distance_km(lat, lng).label("distance_km") if has_location else literal(None).label("distance_km")  # type: ignore[arg-type]
+
+    stmt: Select[Any] = (
+        select(Company, agg.c.sports, agg.c.min_price, distance)
+        .join(agg, agg.c.company_id == Company.id)
+        .where(Company.is_active.is_(True))
+    )
+    if favorites_only:
+        if user is None:
+            return Page(items=[], total=0, page=page.page, page_size=page.page_size)
+        stmt = stmt.join(Favorite, (Favorite.company_id == Company.id) & (Favorite.user_id == user.id))
+    if query:
+        pattern = f"%{_escape_like(query)}%"
+        stmt = stmt.where(
+            Company.name.ilike(pattern, escape="\\")
+            | Company.city.ilike(pattern, escape="\\")
+            | Company.address.ilike(pattern, escape="\\")
+        )
+    if city:
+        stmt = stmt.where(func.lower(Company.city) == city.lower())
+    if min_rating is not None:
+        stmt = stmt.where(Company.rating_avg >= min_rating)
+    if has_location and radius_km is not None:
+        stmt = stmt.where(Company.latitude.is_not(None), _distance_km(lat, lng) <= radius_km)  # type: ignore[arg-type]
+
+    total = await session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+
+    if sort == CompanySort.DISTANCE and has_location:
+        order = [distance.asc().nulls_last()]
+    elif sort == CompanySort.RATING:
+        order = [Company.rating_avg.desc(), Company.rating_count.desc()]
+    elif sort == CompanySort.PRICE:
+        order = [agg.c.min_price.asc()]
+    elif sort == CompanySort.NAME:
+        order = [Company.name.asc()]
+    else:
+        # Bayesian-ish ranking: well-rated places with more reviews first, then closest.
+        score = (Company.rating_avg * Company.rating_count + 3.5 * 5) / (Company.rating_count + 5)
+        order = [score.desc()]
+        if has_location:
+            order.append(distance.asc().nulls_last())
+    stmt = stmt.order_by(*order, Company.id).offset(page.offset).limit(page.page_size)
+
+    rows = (await session.execute(stmt)).all()
+    favorite_ids = await _favorite_ids(session, user, [row[0].id for row in rows])
+    items = [
+        _summary(company, sports, min_price, dist, company.id in favorite_ids)
+        for company, sports, min_price, dist in rows
+    ]
+    return Page(items=items, total=total, page=page.page, page_size=page.page_size)
+
+
+async def get_public_company(session: AsyncSession, company_id: uuid.UUID, user: User | None) -> CompanyDetailOut:
+    company = await session.scalar(
+        select(Company)
+        .where(Company.id == company_id, Company.is_active.is_(True))
+        .options(selectinload(Company.fields))
+    )
+    if company is None:
+        raise NotFound("Company not found")
+    favorites = await _favorite_ids(session, user, [company.id])
+    return _detail(company, CompanyDetailOut, active_fields_only=True, is_favorite=company.id in favorites)
+
+
+# --- Owner side --------------------------------------------------------------------------------
+
+
+async def get_owned_company(
+    session: AsyncSession, company_id: uuid.UUID, owner: User, *, for_update: bool = False
+) -> Company:
+    """Load a company the user manages. Returns 404 (not 403) so ids of others' companies can't be probed."""
+    stmt = select(Company).where(Company.id == company_id)
+    if owner.role != UserRole.ADMIN:
+        stmt = stmt.where(Company.owner_id == owner.id)
+    if for_update:
+        stmt = stmt.with_for_update()
+    company = await session.scalar(stmt)
+    if company is None:
+        raise NotFound("Company not found")
+    return company
+
+
+async def list_owned_companies(session: AsyncSession, owner: User) -> list[OwnerCompanyOut]:
+    companies = (
+        await session.scalars(
+            select(Company)
+            .where(Company.owner_id == owner.id)
+            .options(selectinload(Company.fields))
+            .order_by(Company.created_at)
+        )
+    ).all()
+    return [_detail(c, OwnerCompanyOut, active_fields_only=False) for c in companies]
+
+
+async def get_owner_company(session: AsyncSession, company_id: uuid.UUID, owner: User) -> OwnerCompanyOut:
+    company = await get_owned_company(session, company_id, owner)
+    await session.refresh(company, ["fields"])
+    return _detail(company, OwnerCompanyOut, active_fields_only=False)
+
+
+MAX_COMPANIES_PER_OWNER = 20
+_CLEARABLE_FIELDS = {"description", "email", "website", "postal_code", "latitude", "longitude"}
+
+
+async def create_company(session: AsyncSession, owner: User, data: CompanyCreate) -> OwnerCompanyOut:
+    count = await session.scalar(select(func.count()).where(Company.owner_id == owner.id)) or 0
+    if count >= MAX_COMPANIES_PER_OWNER:
+        raise ValidationFailed("You have reached the maximum number of companies", code="limit_reached")
+    values = data.model_dump()
+    values["website"] = str(data.website) if data.website else None
+    company = Company(owner_id=owner.id, **values)
+    company.fields = []
+    session.add(company)
+    await session.flush()
+    return _detail(company, OwnerCompanyOut, active_fields_only=False)
+
+
+async def update_company(
+    session: AsyncSession, company_id: uuid.UUID, owner: User, data: CompanyUpdate
+) -> OwnerCompanyOut:
+    company = await get_owned_company(session, company_id, owner, for_update=True)
+    changes = data.model_dump(exclude_unset=True)
+    if "website" in changes:
+        changes["website"] = str(data.website) if data.website else None
+    for key, value in changes.items():
+        if value is None and key not in _CLEARABLE_FIELDS:
+            raise ValidationFailed(f"'{key}' cannot be empty", code="required_field")
+        setattr(company, key, value)
+    if (company.latitude is None) != (company.longitude is None):
+        raise ValidationFailed("Latitude and longitude must be set together", code="invalid_location")
+    await session.flush()
+    await session.refresh(company, ["fields"])
+    return _detail(company, OwnerCompanyOut, active_fields_only=False)
+
+
+async def set_company_image(
+    session: AsyncSession, company_id: uuid.UUID, owner: User, kind: str, path: str
+) -> OwnerCompanyOut:
+    company = await get_owned_company(session, company_id, owner, for_update=True)
+    attr = "logo_path" if kind == "logo" else "cover_path"
+    old = getattr(company, attr)
+    setattr(company, attr, path)
+    await session.flush()
+    await delete_image(old)
+    await session.refresh(company, ["fields"])
+    return _detail(company, OwnerCompanyOut, active_fields_only=False)
+
+
+# --- Mapping -----------------------------------------------------------------------------------
+
+
+async def _favorite_ids(session: AsyncSession, user: User | None, ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:
+    if user is None or not ids:
+        return set()
+    rows = await session.scalars(
+        select(Favorite.company_id).where(and_(Favorite.user_id == user.id, Favorite.company_id.in_(ids)))
+    )
+    return set(rows.all())
+
+
+def _summary(
+    company: Company, sports: list[str] | None, min_price: int | None, distance: float | None, is_favorite: bool
+) -> CompanySummaryOut:
+    return CompanySummaryOut(
+        id=company.id,
+        name=company.name,
+        city=company.city,
+        address=company.address,
+        logo_url=media_url(company.logo_path),
+        cover_url=media_url(company.cover_path),
+        rating_avg=company.rating_avg,
+        rating_count=company.rating_count,
+        sports=sorted(Sport(s) for s in (sports or [])),
+        min_price_cents=min_price,
+        currency=get_settings().currency,
+        latitude=company.latitude,
+        longitude=company.longitude,
+        distance_km=round(distance, 2) if distance is not None else None,
+        is_favorite=is_favorite,
+    )
+
+
+def _detail[T: CompanyDetailOut](
+    company: Company, model: type[T], *, active_fields_only: bool, is_favorite: bool = False
+) -> T:
+    fields = sorted(
+        (f for f in company.fields if f.is_active or not active_fields_only), key=lambda f: (f.sort_order, f.name)
+    )
+    active = [f for f in fields if f.is_active]
+    data: dict[str, Any] = {
+        **_summary(
+            company,
+            [f.sport for f in active],
+            min((f.base_price_cents for f in active), default=None),
+            None,
+            is_favorite,
+        ).model_dump(),
+        "sports": sorted({f.sport for f in active}),
+        "description": company.description,
+        "postal_code": company.postal_code,
+        "country": company.country,
+        "timezone": company.timezone,
+        "amenities": company.amenities or [],
+        "contact": CompanyContactOut(phone=company.phone, email=company.email, website=company.website),
+        "cancellation_hours": company.cancellation_hours,
+        "allow_on_site_payment": company.allow_on_site_payment,
+        "online_payment_available": company.online_payments_ready,
+        "fields": [field_out(f) for f in fields],
+    }
+    if issubclass(model, OwnerCompanyOut):
+        data |= {
+            "is_active": company.is_active,
+            "allow_online_payment": company.allow_online_payment,
+            "stripe_account_connected": company.stripe_account_id is not None,
+            "stripe_charges_enabled": company.stripe_charges_enabled,
+        }
+    return model.model_validate(data)

@@ -1,0 +1,47 @@
+[project]
+name = "sportspot-api"
+version = "1.0.0"
+description = "SportSpot – sports field booking API"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi[standard]>=0.165",
+    "sqlalchemy[asyncio]>=2.1",
+    "asyncpg>=0.32",
+    "alembic>=1.20",
+    "pydantic>=2.14",
+    "pydantic-settings>=2.16",
+    "email-validator>=2.4",
+    "pyjwt>=2.15",
+    "argon2-cffi>=25.1",
+    "redis>=8.2",
+    "stripe>=17.1",
+    "pillow>=13.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9.2", "pytest-asyncio>=1.5", "httpx>=0.29", "ruff>=0.17", "mypy>=1.18"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "ASYNC", "S", "RUF"]
+ignore = ["B008", "S101", "RUF012", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106", "E501"]
+"alembic/**" = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+strict = true
+ignore_missing_imports = true

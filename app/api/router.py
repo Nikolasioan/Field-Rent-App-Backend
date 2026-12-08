@@ -1,0 +1,46 @@
+"""Aggregates every module router under the versioned API prefix."""
+
+from fastapi import APIRouter
+
+from app.modules.auth.router import router as auth_router
+from app.modules.availability.router import owner_router as availability_owner_router
+from app.modules.availability.router import public_router as availability_router
+from app.modules.bookings.router import owner_router as bookings_owner_router
+from app.modules.bookings.router import router as bookings_router
+from app.modules.companies.router import owner_router as companies_owner_router
+from app.modules.companies.router import public_router as companies_router
+from app.modules.favorites.router import router as favorites_router
+from app.modules.fields.router import owner_router as fields_owner_router
+from app.modules.fields.router import public_router as fields_router
+from app.modules.payments.router import owner_router as payments_owner_router
+from app.modules.payments.router import router as payments_router
+from app.modules.reviews.router import owner_router as reviews_owner_router
+from app.modules.reviews.router import router as reviews_router
+from app.modules.users.router import router as users_router
+
+api_router = APIRouter()
+
+# Player / public API
+for router in (
+    auth_router,
+    favorites_router,  # before users_router: /me/favorites must not be shadowed
+    users_router,
+    companies_router,
+    fields_router,
+    availability_router,
+    bookings_router,
+    reviews_router,
+    payments_router,
+):
+    api_router.include_router(router)
+
+# Company (owner) API – every route requires an owner account *and* ownership of the resource
+for router in (
+    companies_owner_router,
+    fields_owner_router,
+    availability_owner_router,
+    bookings_owner_router,
+    reviews_owner_router,
+    payments_owner_router,
+):
+    api_router.include_router(router)

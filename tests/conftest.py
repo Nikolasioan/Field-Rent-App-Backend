@@ -1,0 +1,170 @@
+import os
+import tempfile
+
+# Configure the app for tests *before* it is imported.
+os.environ.update(
+    ENVIRONMENT="test",
+    DATABASE_URL=os.environ.get(
+        "TEST_DATABASE_URL", "postgresql+asyncpg://sportspot:sportspot@localhost:5432/sportspot_test"
+    ),
+    REDIS_URL="",
+    MEDIA_ROOT=tempfile.mkdtemp(prefix="sportspot-media-"),
+    STRIPE_PUBLISHABLE_KEY="pk_test_dummy",
+    LOG_LEVEL="WARNING",
+    JWT_SECRET="test-secret-that-is-long-enough-for-hs256-0123456789",
+)
+
+import itertools
+import uuid
+from collections.abc import AsyncIterator
+from datetime import date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
+
+from app.core import rate_limit
+from app.core.database import engine
+from app.db.models import Base
+from app.main import app
+from app.modules.payments import gateway as gateway_module
+from app.modules.payments.gateway import IntentResult, WebhookEvent
+
+API = "/api/v1"
+TZ = ZoneInfo("Europe/Athens")
+
+
+class FakeGateway:
+    def __init__(self) -> None:
+        self.counter = itertools.count(1)
+        self.intents: dict[str, dict[str, Any]] = {}
+        self.refunds: list[tuple[str, int | None]] = []
+        self.canceled: list[str] = []
+
+    async def create_payment_intent(self, **kwargs: Any) -> IntentResult:
+        intent_id = f"pi_{next(self.counter)}"
+        self.intents[intent_id] = kwargs
+        return IntentResult(id=intent_id, client_secret=f"{intent_id}_secret")
+
+    async def get_client_secret(self, intent_id: str) -> str:
+        return f"{intent_id}_secret"
+
+    async def cancel_payment_intent(self, intent_id: str) -> None:
+        self.canceled.append(intent_id)
+
+    async def refund(self, intent_id: str, amount_cents: int | None, idempotency_key: str) -> None:
+        self.refunds.append((intent_id, amount_cents))
+
+    def parse_webhook(self, payload: bytes, signature: str | None) -> WebhookEvent:
+        import json
+
+        from app.core.errors import ValidationFailed
+
+        if signature != "valid":
+            raise ValidationFailed("Invalid signature", code="invalid_signature")
+        body = json.loads(payload)
+        return WebhookEvent(id=body["id"], type=body["type"], data=body["data"]["object"])
+
+    async def create_connected_account(self, **kwargs: Any) -> str:
+        return "acct_test"
+
+    async def create_onboarding_link(self, account_id: str, refresh_url: str, return_url: str) -> str:
+        return "https://connect.stripe.com/setup/test"
+
+    async def get_account_charges_enabled(self, account_id: str) -> bool:
+        return True
+
+
+@pytest.fixture(scope="session", autouse=True)
+async def _schema() -> AsyncIterator[None]:
+    async with engine.begin() as conn:
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS btree_gist"))
+        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(Base.metadata.create_all)
+    yield
+    await engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+async def _clean() -> AsyncIterator[None]:
+    yield
+    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
+    async with engine.begin() as conn:
+        await conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    await rate_limit.get_backend().reset()
+
+
+@pytest.fixture
+def gateway() -> AsyncIterator[FakeGateway]:
+    fake = FakeGateway()
+    gateway_module.set_payment_gateway(fake)
+    yield fake  # type: ignore[misc]
+    gateway_module.set_payment_gateway(None)
+
+
+@pytest.fixture
+async def client() -> AsyncIterator[AsyncClient]:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        yield c
+
+
+_emails = itertools.count(1)
+
+
+async def register(client: AsyncClient, account_type: str = "player", **extra: Any) -> dict[str, Any]:
+    email = extra.pop("email", f"user{next(_emails)}-{uuid.uuid4().hex[:6]}@example.com")
+    resp = await client.post(
+        f"{API}/auth/register",
+        json={"email": email, "password": "Secret123", "full_name": "Test User", "account_type": account_type, **extra},
+    )
+    assert resp.status_code == 201, resp.text
+    await rate_limit.get_backend().reset()  # helpers shouldn't consume the per-IP signup budget
+    data = resp.json()
+    data["headers"] = {"Authorization": f"Bearer {data['access_token']}"}
+    return data
+
+
+def next_weekday_date(days_ahead: int = 2) -> date:
+    return datetime.now(TZ).date() + timedelta(days=days_ahead)
+
+
+def local_dt(day: date, hour: int, minute: int = 0) -> datetime:
+    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=TZ)
+
+
+async def setup_venue(client: AsyncClient, *, online: bool = False, price: int = 4000) -> dict[str, Any]:
+    """Owner + company + football field open every day 08:00-23:00 in 60' slots."""
+    owner = await register(client, "owner")
+    h = owner["headers"]
+    resp = await client.post(
+        f"{API}/owner/companies",
+        headers=h,
+        json={
+            "name": "Arena Sports",
+            "phone": "+30 210 1234567",
+            "address": "Main St 1",
+            "city": "Athens",
+            "latitude": 37.98,
+            "longitude": 23.72,
+            "amenities": ["parking", "showers"],
+            "allow_online_payment": online,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    company = resp.json()
+    resp = await client.post(
+        f"{API}/owner/companies/{company['id']}/fields",
+        headers=h,
+        json={"name": "Pitch 1", "sport": "football", "base_price_cents": price, "players_per_side": 5},
+    )
+    assert resp.status_code == 201, resp.text
+    field = resp.json()
+    resp = await client.post(
+        f"{API}/owner/fields/{field['id']}/rules",
+        headers=h,
+        json={"weekdays": [1, 2, 3, 4, 5, 6, 7], "start_time": "08:00", "end_time": "23:00", "slot_minutes": 60},
+    )
+    assert resp.status_code == 201, resp.text
+    return {"owner": owner, "company": company, "field": field, "h": h}
