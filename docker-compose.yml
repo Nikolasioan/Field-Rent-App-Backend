@@ -1,0 +1,44 @@
+# Local development stack: API + PostgreSQL + Redis.
+#   docker compose up --build
+#   docker compose exec api python -m scripts.seed   # optional demo data
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: sportspot
+      POSTGRES_PASSWORD: sportspot
+      POSTGRES_DB: sportspot
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sportspot"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+
+  api:
+    build: .
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+asyncpg://sportspot:sportspot@db:5432/sportspot
+      REDIS_URL: redis://redis:6379/0
+      MEDIA_ROOT: /app/media
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://10.0.2.2:8000}
+    ports:
+      - "8000:8000"
+    volumes:
+      - media:/app/media
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+volumes:
+  db-data:
+  media:
