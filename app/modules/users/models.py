@@ -34,6 +34,9 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # Bumped on password change / logout-everywhere / deletion: invalidates every issued access token.
     token_version: Mapped[int] = mapped_column(Integer, default=0)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the account accepted the Terms of Service / Privacy Policy, and which version.
+    terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    terms_version: Mapped[str | None] = mapped_column(String(32))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # Always loaded with the user: small, and needed to describe the account's sign-in methods.

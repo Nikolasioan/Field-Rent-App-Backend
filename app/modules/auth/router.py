@@ -85,7 +85,12 @@ async def sign_in_with_google(data: GoogleSignInRequest, session: SessionDep, lo
     """Exchange a Google ID token (from Credential Manager) for a SportSpot session."""
     profile = await get_verifier(AuthProvider.GOOGLE).verify(data.id_token)
     return await service.social_sign_in(
-        session, profile, account_type=data.account_type, device_name=data.device_name, locale=locale
+        session,
+        profile,
+        account_type=data.account_type,
+        accept_terms=data.accept_terms,
+        device_name=data.device_name,
+        locale=locale,
     )
 
 
@@ -98,7 +103,12 @@ async def sign_in_with_facebook(data: FacebookSignInRequest, session: SessionDep
     """Exchange a Facebook user access token (from the Facebook SDK) for a SportSpot session."""
     profile = await get_verifier(AuthProvider.FACEBOOK).verify(data.access_token)
     return await service.social_sign_in(
-        session, profile, account_type=data.account_type, device_name=data.device_name, locale=locale
+        session,
+        profile,
+        account_type=data.account_type,
+        accept_terms=data.accept_terms,
+        device_name=data.device_name,
+        locale=locale,
     )
 
 

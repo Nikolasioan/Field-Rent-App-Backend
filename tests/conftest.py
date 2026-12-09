@@ -149,7 +149,14 @@ async def register(
     email = extra.pop("email", f"user{next(_emails)}-{uuid.uuid4().hex[:6]}@example.com")
     resp = await client.post(
         f"{API}/auth/register",
-        json={"email": email, "password": "Secret123", "full_name": "Test User", "account_type": account_type, **extra},
+        json={
+            "email": email,
+            "password": "Secret123",
+            "full_name": "Test User",
+            "account_type": account_type,
+            "accept_terms": True,
+            **extra,
+        },
     )
     assert resp.status_code == 201, resp.text
     await rate_limit.get_backend().reset()  # helpers shouldn't consume the per-IP signup budget

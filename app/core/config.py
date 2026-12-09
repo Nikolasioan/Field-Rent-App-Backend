@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     facebook_app_secret: SecretStr | None = None
     facebook_graph_version: str = "v24.0"
 
+    # Version (date) of the Terms of Service and Privacy Policy that new accounts accept. Bump it when
+    # the texts in app/modules/legal change; each account stores the version it accepted.
+    legal_version: str = "2026-12-09"
+
     # --- Bookings ----------------------------------------------------------------------------
     booking_hold_minutes: int = 15  # how long an unpaid online booking blocks its slot
     booking_max_days_ahead: int = 90

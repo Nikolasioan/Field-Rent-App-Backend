@@ -98,7 +98,12 @@ async def test_emails_follow_the_app_language_and_are_html(client: AsyncClient):
     resp = await client.post(
         f"{API}/auth/register",
         headers={"Accept-Language": "el-GR,el;q=0.9,en;q=0.8"},
-        json={"email": "greek@example.com", "password": "Secret123", "full_name": "<b>Γιώργος</b> Π"},
+        json={
+            "email": "greek@example.com",
+            "password": "Secret123",
+            "full_name": "<b>Γιώργος</b> Π",
+            "accept_terms": True,
+        },
     )
     assert resp.status_code == 201
     email = await last_email("greek@example.com")
@@ -112,7 +117,9 @@ async def test_emails_follow_the_app_language_and_are_html(client: AsyncClient):
 
 async def test_google_creates_a_verified_account_without_password(client: AsyncClient, google: FakeVerifier):
     google.add(GOOGLE_TOKEN, "g-1", "nikos@gmail.com")
-    resp = await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN, "account_type": "owner"})
+    resp = await client.post(
+        f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN, "accept_terms": True, "account_type": "owner"}
+    )
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["is_new_user"] is True
@@ -122,7 +129,7 @@ async def test_google_creates_a_verified_account_without_password(client: AsyncC
     assert body["user"]["providers"] == ["google"]
     assert body["user"]["role"] == "owner"
 
-    again = await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN})
+    again = await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN, "accept_terms": True})
     assert again.status_code == 200 and again.json()["is_new_user"] is False
     assert again.json()["user"]["id"] == body["user"]["id"]
     # No password, so password login never works for this account.
@@ -133,7 +140,7 @@ async def test_google_creates_a_verified_account_without_password(client: AsyncC
 async def test_google_links_to_existing_verified_account(client: AsyncClient, google: FakeVerifier):
     user = await register(client, email="maria@gmail.com")
     google.add(GOOGLE_TOKEN, "g-2", "maria@gmail.com")
-    resp = await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN})
+    resp = await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN, "accept_terms": True})
     assert resp.status_code == 200
     assert resp.json()["user"]["id"] == user["user"]["id"]
     assert resp.json()["user"]["providers"] == ["google"]
@@ -145,7 +152,7 @@ async def test_google_takes_over_unverified_squatted_account(client: AsyncClient
     """Someone registers the victim's address first; the victim then signs in with Google."""
     attacker = await register(client, verified=False, email="victim@gmail.com")
     google.add(GOOGLE_TOKEN, "g-3", "victim@gmail.com")
-    resp = await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN})
+    resp = await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN, "accept_terms": True})
     assert resp.status_code == 200
     assert resp.json()["user"]["has_password"] is False
     # The squatter's password and sessions no longer work.
@@ -158,9 +165,13 @@ async def test_invalid_provider_tokens_are_rejected(client: AsyncClient, google:
     resp = await client.post(f"{API}/auth/google", json={"id_token": "forged-token-" + "y" * 20})
     assert resp.status_code == 401 and resp.json()["error"]["code"] == "invalid_provider_token"
     # Clients can't choose a role or smuggle profile data.
-    resp = await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN, "account_type": "admin"})
+    resp = await client.post(
+        f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN, "accept_terms": True, "account_type": "admin"}
+    )
     assert resp.status_code == 422
-    resp = await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN, "email": "x@example.com"})
+    resp = await client.post(
+        f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN, "accept_terms": True, "email": "x@example.com"}
+    )
     assert resp.status_code == 422
 
 
@@ -169,19 +180,19 @@ async def test_invalid_provider_tokens_are_rejected(client: AsyncClient, google:
 
 async def test_facebook_sign_up_and_collision(client: AsyncClient, facebook: FakeVerifier):
     facebook.add(FACEBOOK_TOKEN, "fb-1", "eleni@example.com", name="Eleni")
-    resp = await client.post(f"{API}/auth/facebook", json={"access_token": FACEBOOK_TOKEN})
+    resp = await client.post(f"{API}/auth/facebook", json={"access_token": FACEBOOK_TOKEN, "accept_terms": True})
     assert resp.status_code == 200 and resp.json()["user"]["full_name"] == "Eleni"
 
     await register(client, email="kostas@example.com")
     other = FACEBOOK_TOKEN + "2"
     facebook.add(other, "fb-2", "kostas@example.com")
-    resp = await client.post(f"{API}/auth/facebook", json={"access_token": other})
+    resp = await client.post(f"{API}/auth/facebook", json={"access_token": other, "accept_terms": True})
     assert resp.status_code == 409 and resp.json()["error"]["code"] == "account_exists"
 
 
 async def test_facebook_without_email_is_refused(client: AsyncClient, facebook: FakeVerifier):
     facebook.add(FACEBOOK_TOKEN, "fb-3", None)
-    resp = await client.post(f"{API}/auth/facebook", json={"access_token": FACEBOOK_TOKEN})
+    resp = await client.post(f"{API}/auth/facebook", json={"access_token": FACEBOOK_TOKEN, "accept_terms": True})
     assert resp.status_code == 422 and resp.json()["error"]["code"] == "provider_email_missing"
 
 
@@ -190,7 +201,9 @@ async def test_facebook_without_email_is_refused(client: AsyncClient, facebook: 
 
 async def test_link_and_unlink_providers(client: AsyncClient, google: FakeVerifier, facebook: FakeVerifier):
     facebook.add(FACEBOOK_TOKEN, "fb-9", "anna@example.com")
-    tokens = (await client.post(f"{API}/auth/facebook", json={"access_token": FACEBOOK_TOKEN})).json()
+    tokens = (
+        await client.post(f"{API}/auth/facebook", json={"access_token": FACEBOOK_TOKEN, "accept_terms": True})
+    ).json()
     h = bearer(tokens)
 
     # The only way in can't be removed.
@@ -211,7 +224,7 @@ async def test_link_and_unlink_providers(client: AsyncClient, google: FakeVerifi
 
 async def test_social_account_can_add_a_password(client: AsyncClient, google: FakeVerifier):
     google.add(GOOGLE_TOKEN, "g-4", "pw@gmail.com")
-    tokens = (await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN})).json()
+    tokens = (await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN, "accept_terms": True})).json()
     resp = await client.post(f"{API}/me/password", headers=bearer(tokens), json={"new_password": "Secret123"})
     assert resp.status_code == 200 and resp.json()["user"]["has_password"] is True
     login = await client.post(f"{API}/auth/login", json={"email": "pw@gmail.com", "password": "Secret123"})
@@ -288,7 +301,7 @@ async def test_change_email(client: AsyncClient):
 
 async def test_social_only_account_deletes_with_emailed_code(client: AsyncClient, google: FakeVerifier):
     google.add(GOOGLE_TOKEN, "g-5", "leave@gmail.com")
-    tokens = (await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN})).json()
+    tokens = (await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN, "accept_terms": True})).json()
     h = bearer(tokens)
     resp = await client.post(f"{API}/me/delete", headers=h, json={})
     assert resp.status_code == 422 and resp.json()["error"]["code"] == "code_required"
@@ -296,7 +309,7 @@ async def test_social_only_account_deletes_with_emailed_code(client: AsyncClient
     code = await last_code("leave@gmail.com")
     assert (await client.post(f"{API}/me/delete", headers=h, json={"code": code})).status_code == 204
     # The Google account is free again and creates a brand new account.
-    resp = await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN})
+    resp = await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN, "accept_terms": True})
     assert resp.status_code == 200 and resp.json()["is_new_user"] is True
     assert resp.json()["user"]["id"] != tokens["user"]["id"]
 
@@ -389,3 +402,52 @@ async def test_purge_keeps_live_sessions(client: AsyncClient):
     user = await register(client)
     await purge_expired_credentials()
     assert (await client.get(f"{API}/me", headers=user["headers"])).status_code == 200
+
+
+# --- Terms of Service ---------------------------------------------------------------------------
+
+
+async def test_creating_an_account_requires_accepting_the_terms(client: AsyncClient, google: FakeVerifier):
+    base = {"email": "terms@example.com", "password": "Secret123", "full_name": "T"}
+    resp = await client.post(f"{API}/auth/register", json=base)
+    assert resp.status_code == 422
+    resp = await client.post(f"{API}/auth/register", json={**base, "accept_terms": False})
+    assert resp.status_code == 422
+
+    google.add(GOOGLE_TOKEN, "g-terms", "terms-g@gmail.com")
+    resp = await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN})
+    assert resp.status_code == 422 and resp.json()["error"]["code"] == "terms_not_accepted"
+    resp = await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN, "accept_terms": True})
+    assert resp.status_code == 200 and resp.json()["is_new_user"] is True
+    # Signing in to an existing account doesn't ask again.
+    resp = await client.post(f"{API}/auth/google", json={"id_token": GOOGLE_TOKEN})
+    assert resp.status_code == 200 and resp.json()["is_new_user"] is False
+
+
+async def test_acceptance_is_recorded_with_the_version(client: AsyncClient):
+    from sqlalchemy import select
+
+    from app.core.config import get_settings
+    from app.core.database import SessionFactory
+    from app.modules.users.models import User
+
+    await register(client, email="recorded@example.com")
+    async with SessionFactory() as session:
+        user = await session.scalar(select(User).where(User.email == "recorded@example.com"))
+    assert user is not None
+    assert user.terms_accepted_at is not None
+    assert user.terms_version == get_settings().legal_version
+
+
+async def test_legal_pages_are_public_html_in_both_languages(client: AsyncClient):
+    resp = await client.get(f"{API}/legal/terms")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/html")
+    assert "Terms of Service" in resp.text and "<script" not in resp.text
+    assert "script-src" not in resp.headers["content-security-policy"]
+    assert "style-src 'unsafe-inline'" in resp.headers["content-security-policy"]
+    greek = await client.get(f"{API}/legal/privacy", headers={"Accept-Language": "el-GR"})
+    assert "Πολιτική Απορρήτου" in greek.text
+    assert (await client.get(f"{API}/legal/terms?lang=el")).text.count("Όροι Χρήσης") >= 1
+    assert (await client.get(f"{API}/legal/cookies")).status_code == 422
+    assert (await client.get(f"{API}/legal/terms?lang=de")).status_code == 422

@@ -26,7 +26,8 @@ the API checks its signature against Google's public keys, the audience (`GOOGLE
 issuer and expiry. An email is only trusted when Google says it is verified.
 
 1. Open [Google Cloud Console](https://console.cloud.google.com/), create a project (or pick one).
-2. *Google Auth Platform > Branding*: set the app name, support email and logo; under *Audience*
+2. *Google Auth Platform > Branding*: set the app name, support email, logo, and the policy links
+   `https://<your API host>/api/v1/legal/privacy` and `/api/v1/legal/terms`; under *Audience*
    choose **External**. While the app is in *Testing*, add your Google accounts as test users;
    publish it before going live.
 3. *Clients > Create client*, type **Web application**, name it "SportSpot backend". No redirect
@@ -54,8 +55,8 @@ automatically, because Google verifies emails).
    **Authenticate and request data from users with Facebook Login**.
 2. *Use cases > Facebook Login > Customize*: add the **email** permission (public_profile is
    included).
-3. *App settings > Basic*: copy **App ID** and **App Secret**; fill in privacy policy URL, terms URL,
-   app icon and category (required to go live). Add an **Android** platform:
+3. *App settings > Basic*: copy **App ID** and **App Secret**; fill in the privacy policy URL
+   (`https://<your API host>/api/v1/legal/privacy`), terms URL (`/api/v1/legal/terms`), app icon and category (required to go live). Add an **Android** platform:
    - Package name `com.sportspot.app`, class name `com.sportspot.app.MainActivity`.
    - Key hashes for every signing key you use (debug and release / Play app signing):
      `keytool -exportcert -alias androiddebugkey -keystore ~/.android/debug.keystore -storepass android | openssl sha1 -binary | openssl base64`
@@ -111,3 +112,12 @@ don't land in spam.
 
 Codes are stored hashed, are single-use and lock after 5 wrong attempts. Sign-in, registration,
 social sign-in, code requests and code checks are rate limited per IP and per account.
+
+## Terms of Service and Privacy Policy
+
+`GET /api/v1/legal/terms` and `GET /api/v1/legal/privacy` serve both texts as simple web pages in English
+or Greek (`?lang=el`, or the browser's language). They are **drafts**: replace the bracketed placeholders
+(company name, address, contact emails) in `app/modules/legal/documents.py` and have a lawyer review them
+before launch. New accounts must accept the terms (the app says so on the sign-up page and under the
+Google and Facebook buttons); each account stores when it accepted and which version (`LEGAL_VERSION`).
+Bump `LEGAL_VERSION` whenever the texts change.

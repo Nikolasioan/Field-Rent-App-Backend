@@ -26,8 +26,17 @@ class RegisterRequest(RequestModel):
     phone: Phone | None = None
     account_type: AccountType = "player"
     device_name: DeviceName | None = None
+    # The sign-up page says "By creating an account you accept the Terms"; the app sends true.
+    accept_terms: bool
 
     _strength = field_validator("password")(validate_password_strength)
+
+    @field_validator("accept_terms")
+    @classmethod
+    def _terms_accepted(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("You need to accept the Terms of Service to create an account")
+        return value
 
 
 class LoginRequest(RequestModel):
@@ -40,12 +49,14 @@ class GoogleSignInRequest(RequestModel):
     id_token: GoogleIdToken
     # Only used when the sign-in creates a new account.
     account_type: AccountType = "player"
+    accept_terms: bool = False
     device_name: DeviceName | None = None
 
 
 class FacebookSignInRequest(RequestModel):
     access_token: FacebookAccessToken
     account_type: AccountType = "player"
+    accept_terms: bool = False
     device_name: DeviceName | None = None
 
 

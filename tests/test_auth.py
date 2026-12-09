@@ -18,7 +18,7 @@ async def test_register_login_me(client: AsyncClient):
 
 
 async def test_cannot_register_admin_or_send_unknown_fields(client: AsyncClient):
-    base = {"email": "x@example.com", "password": "Secret123", "full_name": "X"}
+    base = {"email": "x@example.com", "password": "Secret123", "full_name": "X", "accept_terms": True}
     assert (await client.post(f"{API}/auth/register", json={**base, "account_type": "admin"})).status_code == 422
     resp = await client.post(f"{API}/auth/register", json={**base, "role": "admin"})
     assert resp.status_code == 422  # extra fields are rejected, no mass assignment
@@ -26,12 +26,14 @@ async def test_cannot_register_admin_or_send_unknown_fields(client: AsyncClient)
 
 async def test_weak_password_and_duplicate_email(client: AsyncClient):
     resp = await client.post(
-        f"{API}/auth/register", json={"email": "a@example.com", "password": "password", "full_name": "A"}
+        f"{API}/auth/register",
+        json={"email": "a@example.com", "password": "password", "full_name": "A", "accept_terms": True},
     )
     assert resp.status_code == 422
     await register(client, email="dup@example.com")
     resp = await client.post(
-        f"{API}/auth/register", json={"email": "dup@example.com", "password": "Secret123", "full_name": "A"}
+        f"{API}/auth/register",
+        json={"email": "dup@example.com", "password": "Secret123", "full_name": "A", "accept_terms": True},
     )
     assert resp.status_code == 409
 

@@ -45,6 +45,10 @@ async def get_user_by_email(session: AsyncSession, email: str) -> User | None:
     return await session.scalar(select(User).where(User.email == normalize_email(email)))
 
 
+def _terms_acceptance() -> dict[str, object]:
+    return {"terms_accepted_at": utcnow(), "terms_version": get_settings().legal_version}
+
+
 # --- Email + password -----------------------------------------------------------------------------
 
 
@@ -62,6 +66,7 @@ async def register(session: AsyncSession, data: RegisterRequest, locale: str) ->
         is_active=True,
         token_version=0,
         last_login_at=utcnow(),
+        **_terms_acceptance(),
     )
     session.add(user)
     try:
@@ -96,6 +101,7 @@ async def social_sign_in(
     profile: ProviderProfile,
     *,
     account_type: AccountType,
+    accept_terms: bool,
     device_name: str | None,
     locale: str,
 ) -> TokenResponse:
@@ -107,7 +113,8 @@ async def social_sign_in(
       confirmed its email, its password is removed and its sessions ended: whoever registered the
       address before can't keep access to the real owner's account ("pre-hijacking").
       Facebook asks the person to sign in the usual way and connect Facebook from their settings.
-    - Otherwise a new account is created with the email already verified.
+    - Otherwise a new account is created with the email already verified, provided the person
+      accepted the Terms of Service (the app shows them next to the Google and Facebook buttons).
     """
     method = AuthMethod(profile.provider.value)
     identity = await session.scalar(
@@ -153,6 +160,10 @@ async def social_sign_in(
         emails.security_notice(session, existing, "provider_linked", detail=profile.provider.value)
         return await issue_session(session, existing, method, device_name)
 
+    if not accept_terms:
+        raise ValidationFailed(
+            "You need to accept the Terms of Service to create an account", code="terms_not_accepted"
+        )
     user = User(
         email=profile.email,
         password_hash=None,
@@ -163,6 +174,7 @@ async def social_sign_in(
         is_active=True,
         token_version=0,
         last_login_at=now,
+        **_terms_acceptance(),
     )
     _attach_identity(user, profile, now)
     session.add(user)
