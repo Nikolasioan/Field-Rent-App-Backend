@@ -106,6 +106,7 @@ class LeagueOut(LeagueSummaryOut):
     # Groups format: every group match is played and the bracket can be drawn.
     can_start_knockout: bool
     knockout_started: bool
+    is_following: bool = False  # the signed-in person gets this league's notifications
 
 
 class ScheduleIn(RequestModel):
@@ -181,6 +182,7 @@ class TeamDetailOut(TeamOut):
     players: list[PlayerOut]
     form: list[str]  # last five results, oldest first: W, D or L
     matches: list["MatchOut"]
+    is_following: bool = False
 
 
 # ---------------------------------------------------------------- matches

@@ -18,6 +18,7 @@ os.environ.update(
     GOOGLE_CLIENT_IDS='["test-client.apps.googleusercontent.com"]',
     FACEBOOK_APP_ID="1234567890",
     FACEBOOK_APP_SECRET="facebook-test-secret",
+    PUSH_PROVIDER="memory",
 )
 
 import itertools
@@ -32,10 +33,13 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
 from app.core import rate_limit
+from app.core.after_commit import wait_for_after_commit_tasks
 from app.core.database import engine
 from app.core.email import MemoryProvider, get_email_provider, wait_for_pending_emails
 from app.db.models import Base
 from app.main import app
+from app.modules.notifications.push import MemoryProvider as PushMemoryProvider
+from app.modules.notifications.push import get_push_provider
 from app.modules.payments import gateway as gateway_module
 from app.modules.payments.gateway import IntentResult, WebhookEvent
 
@@ -97,11 +101,19 @@ async def _schema() -> AsyncIterator[None]:
 @pytest.fixture(autouse=True)
 async def _clean() -> AsyncIterator[None]:
     yield
+    await wait_for_after_commit_tasks()
     tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
     async with engine.begin() as conn:
         await conn.execute(text(f"TRUNCATE {tables} CASCADE"))
     await rate_limit.get_backend().reset()
     mailbox().outbox.clear()
+    pushes().sent.clear()
+
+
+def pushes() -> PushMemoryProvider:
+    provider = get_push_provider()
+    assert isinstance(provider, PushMemoryProvider)
+    return provider
 
 
 def mailbox() -> MemoryProvider:

@@ -59,6 +59,7 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Index("ix_bookings_company_start", "company_id", "start_at"),
         Index("ix_bookings_user_start", "user_id", "start_at"),
         Index("ix_bookings_field_start", "field_id", "start_at"),
+        Index("ix_bookings_status_start", "status", "start_at"),  # reminder and review-prompt scans
     )
 
     reference: Mapped[str] = mapped_column(String(12), unique=True)  # short human-friendly code

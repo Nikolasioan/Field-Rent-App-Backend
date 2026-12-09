@@ -1,0 +1,89 @@
+"""Every notification the app sends: its category (the switch people control), how urgent it is,
+and how long it stays worth delivering.
+
+Urgency decides timing:
+
+- CRITICAL: sent at once, day or night, never capped (account security, a venue cancelling your
+  booking).
+- HIGH: sent at once, but held until the end of the person's quiet hours, and counted in the hourly
+  cap (confirmations, reminders, new bookings for a venue, fixture changes, results).
+- LOW: only between 09:00 and 21:00 in the person's time zone, outside quiet hours, and at most a
+  few per day (review prompts, replies to reviews, new fixture lists).
+"""
+
+from dataclasses import dataclass
+from enum import IntEnum, StrEnum
+
+
+class Category(StrEnum):
+    """Matches the Android notification channel ids, one switch per category in the app settings."""
+
+    BOOKINGS = "bookings"  # your bookings confirmed or cancelled by the venue
+    REMINDERS = "reminders"  # the day before and two hours before your game
+    REVIEWS = "reviews"  # "how was your game?" and venue replies to your review
+    LEAGUES = "leagues"  # leagues and teams you follow
+    VENUE_BOOKINGS = "venue_bookings"  # owners: new and cancelled bookings, payouts
+    VENUE_REVIEWS = "venue_reviews"  # owners: new reviews
+    ACCOUNT = "account"  # security alerts, always on
+
+
+PLAYER_CATEGORIES = (Category.BOOKINGS, Category.REMINDERS, Category.REVIEWS, Category.LEAGUES)
+OWNER_CATEGORIES = (Category.VENUE_BOOKINGS, Category.VENUE_REVIEWS)
+ALWAYS_ON = frozenset({Category.ACCOUNT})
+
+
+class Urgency(IntEnum):
+    LOW = 0
+    HIGH = 1
+    CRITICAL = 2
+
+
+class NotificationType(StrEnum):
+    BOOKING_CONFIRMED = "booking_confirmed"
+    BOOKING_CANCELLED = "booking_cancelled"  # by the venue
+    BOOKING_REMINDER_DAY = "booking_reminder_day"
+    BOOKING_REMINDER_SOON = "booking_reminder_soon"
+    REVIEW_PROMPT = "review_prompt"
+    REVIEW_REPLY = "review_reply"
+    VENUE_NEW_BOOKING = "venue_new_booking"
+    VENUE_BOOKING_CANCELLED = "venue_booking_cancelled"  # by the player
+    VENUE_PAYOUTS_READY = "venue_payouts_ready"
+    VENUE_NEW_REVIEW = "venue_new_review"
+    LEAGUE_FIXTURES = "league_fixtures"
+    MATCH_CHANGED = "match_changed"
+    MATCH_REMINDER = "match_reminder"
+    MATCH_RESULTS = "match_results"
+    NEW_SIGN_IN = "new_sign_in"
+    SECURITY = "security"
+
+
+@dataclass(frozen=True)
+class Spec:
+    category: Category
+    urgency: Urgency
+    # Sent even during quiet hours: replies to something the person is doing right now.
+    ignores_quiet_hours: bool = False
+    # Wait this long before sending, so quick follow-up edits are merged into one notification.
+    batch_seconds: int = 0
+
+
+SPECS: dict[NotificationType, Spec] = {
+    NotificationType.BOOKING_CONFIRMED: Spec(Category.BOOKINGS, Urgency.HIGH, ignores_quiet_hours=True),
+    NotificationType.BOOKING_CANCELLED: Spec(Category.BOOKINGS, Urgency.CRITICAL),
+    NotificationType.BOOKING_REMINDER_DAY: Spec(Category.REMINDERS, Urgency.HIGH),
+    NotificationType.BOOKING_REMINDER_SOON: Spec(Category.REMINDERS, Urgency.HIGH),
+    NotificationType.REVIEW_PROMPT: Spec(Category.REVIEWS, Urgency.LOW),
+    NotificationType.REVIEW_REPLY: Spec(Category.REVIEWS, Urgency.LOW),
+    NotificationType.VENUE_NEW_BOOKING: Spec(Category.VENUE_BOOKINGS, Urgency.HIGH),
+    NotificationType.VENUE_BOOKING_CANCELLED: Spec(Category.VENUE_BOOKINGS, Urgency.HIGH),
+    NotificationType.VENUE_PAYOUTS_READY: Spec(Category.VENUE_BOOKINGS, Urgency.HIGH),
+    NotificationType.VENUE_NEW_REVIEW: Spec(Category.VENUE_REVIEWS, Urgency.LOW),
+    # Organizers often regenerate fixtures or fix a typo right after: wait before telling followers.
+    NotificationType.LEAGUE_FIXTURES: Spec(Category.LEAGUES, Urgency.LOW, batch_seconds=15 * 60),
+    NotificationType.MATCH_CHANGED: Spec(Category.LEAGUES, Urgency.HIGH, batch_seconds=5 * 60),
+    NotificationType.MATCH_REMINDER: Spec(Category.LEAGUES, Urgency.HIGH),
+    # Results entered one after another become a single "5 new results" notification.
+    NotificationType.MATCH_RESULTS: Spec(Category.LEAGUES, Urgency.HIGH, batch_seconds=5 * 60),
+    NotificationType.NEW_SIGN_IN: Spec(Category.ACCOUNT, Urgency.CRITICAL),
+    NotificationType.SECURITY: Spec(Category.ACCOUNT, Urgency.CRITICAL),
+}

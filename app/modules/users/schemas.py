@@ -29,6 +29,8 @@ class UserOut(ResponseModel):
     has_password: bool
     # Linked sign-in providers: "google", "facebook".
     providers: list[str]
+    # Explore's "Recommended" order learns from the person's bookings, favourites, views and follows.
+    personalization_enabled: bool
 
 
 class PublicUserOut(ResponseModel):
@@ -41,6 +43,7 @@ class PublicUserOut(ResponseModel):
 class UpdateMeRequest(RequestModel):
     full_name: Name | None = None
     phone: Phone | None = None
+    personalization_enabled: bool | None = None
 
 
 class DeleteAccountRequest(RequestModel):

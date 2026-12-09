@@ -4,6 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Request, status
 
 from app.api.deps import CurrentUser, SessionDep, current_session_id
+from app.core.integrity import RequireIntegrity
 from app.core.rate_limit import RateLimit
 from app.modules.auth import account, service
 from app.modules.auth.models import AuthProvider
@@ -61,7 +62,7 @@ Locale = Annotated[str, Depends(_locale)]
     "/register",
     response_model=TokenResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(RateLimit("register", limit=5, window_seconds=3600))],
+    dependencies=[Depends(RateLimit("register", limit=5, window_seconds=3600)), Depends(RequireIntegrity("register"))],
 )
 async def register(data: RegisterRequest, session: SessionDep, locale: Locale) -> TokenResponse:
     return await service.register(session, data, locale)
@@ -70,7 +71,7 @@ async def register(data: RegisterRequest, session: SessionDep, locale: Locale) -
 @router.post(
     "/login",
     response_model=TokenResponse,
-    dependencies=[Depends(_EmailRateLimit("login", limit=10, window_seconds=300))],
+    dependencies=[Depends(_EmailRateLimit("login", limit=10, window_seconds=300)), Depends(RequireIntegrity("login"))],
 )
 async def login(data: LoginRequest, session: SessionDep, locale: Locale) -> TokenResponse:
     return await service.login(session, data.email, data.password, data.device_name, locale)
@@ -79,7 +80,7 @@ async def login(data: LoginRequest, session: SessionDep, locale: Locale) -> Toke
 @router.post(
     "/google",
     response_model=TokenResponse,
-    dependencies=[Depends(RateLimit("social", limit=20, window_seconds=300))],
+    dependencies=[Depends(RateLimit("social", limit=20, window_seconds=300)), Depends(RequireIntegrity("google"))],
 )
 async def sign_in_with_google(data: GoogleSignInRequest, session: SessionDep, locale: Locale) -> TokenResponse:
     """Exchange a Google ID token (from Credential Manager) for a SportSpot session."""
@@ -97,7 +98,7 @@ async def sign_in_with_google(data: GoogleSignInRequest, session: SessionDep, lo
 @router.post(
     "/facebook",
     response_model=TokenResponse,
-    dependencies=[Depends(RateLimit("social", limit=20, window_seconds=300))],
+    dependencies=[Depends(RateLimit("social", limit=20, window_seconds=300)), Depends(RequireIntegrity("facebook"))],
 )
 async def sign_in_with_facebook(data: FacebookSignInRequest, session: SessionDep, locale: Locale) -> TokenResponse:
     """Exchange a Facebook user access token (from the Facebook SDK) for a SportSpot session."""
@@ -154,7 +155,7 @@ async def resend_verification(user: CurrentUser, session: SessionDep) -> dict[st
 @router.post(
     "/password/forgot",
     status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[Depends(_EmailRateLimit("forgot", limit=3, window_seconds=900))],
+    dependencies=[Depends(_EmailRateLimit("forgot", limit=3, window_seconds=900)), Depends(RequireIntegrity("forgot"))],
 )
 async def forgot_password(data: ForgotPasswordRequest, session: SessionDep) -> dict[str, str]:
     await service.request_password_reset(session, data.email)
@@ -164,7 +165,7 @@ async def forgot_password(data: ForgotPasswordRequest, session: SessionDep) -> d
 @router.post(
     "/password/reset",
     response_model=TokenResponse,
-    dependencies=[Depends(_EmailRateLimit("reset", limit=10, window_seconds=900))],
+    dependencies=[Depends(_EmailRateLimit("reset", limit=10, window_seconds=900)), Depends(RequireIntegrity("reset"))],
 )
 async def reset_password(data: ResetPasswordRequest, session: SessionDep) -> TokenResponse:
     return await service.reset_password(session, data.email, data.code, data.new_password, data.device_name)

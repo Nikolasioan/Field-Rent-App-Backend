@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+from app.core.after_commit import discard_after_commit, run_after_commit
 from app.core.config import get_settings
 from app.core.email import discard_outbox, dispatch_outbox
 
@@ -29,7 +30,9 @@ async def get_session() -> AsyncIterator[AsyncSession]:
             yield session
             await session.commit()
             dispatch_outbox(session)
+            run_after_commit(session)
         except Exception:
             await session.rollback()
             discard_outbox(session)
+            discard_after_commit(session)
             raise

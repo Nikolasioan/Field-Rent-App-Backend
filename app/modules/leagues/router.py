@@ -9,7 +9,7 @@ from app.api.deps import CurrentUser, OptionalUser, Pagination, SessionDep, Veri
 from app.core.rate_limit import RateLimit
 from app.core.schemas import Page
 from app.modules.fields.models import Sport
-from app.modules.leagues import fixtures, service
+from app.modules.leagues import fixtures, follows, service
 from app.modules.leagues.schemas import (
     LeagueCreate,
     LeagueOut,
@@ -34,6 +34,7 @@ from app.modules.leagues.schemas import (
 )
 
 _write = [Depends(RateLimit("league_write", limit=600, window_seconds=3600))]
+_follow = [Depends(RateLimit("league_follow", limit=120, window_seconds=3600))]
 
 leagues_router = APIRouter(prefix="/leagues", tags=["leagues"])
 teams_router = APIRouter(prefix="/league-teams", tags=["leagues"])
@@ -185,3 +186,26 @@ async def record_walkover(match_id: uuid.UUID, data: WalkoverIn, user: CurrentUs
 @matches_router.delete("/{match_id}/result", response_model=MatchOut, dependencies=_write)
 async def clear_result(match_id: uuid.UUID, user: CurrentUser, session: SessionDep) -> MatchOut:
     return await fixtures.clear_result(session, match_id, user)
+
+
+# ---------------------------------------------------------------- following (notifications)
+
+
+@leagues_router.put("/{league_id}/follow", status_code=status.HTTP_204_NO_CONTENT, dependencies=_follow)
+async def follow_league(league_id: uuid.UUID, user: CurrentUser, session: SessionDep) -> None:
+    await follows.follow_league(session, league_id, user)
+
+
+@leagues_router.delete("/{league_id}/follow", status_code=status.HTTP_204_NO_CONTENT, dependencies=_follow)
+async def unfollow_league(league_id: uuid.UUID, user: CurrentUser, session: SessionDep) -> None:
+    await follows.unfollow_league(session, league_id, user)
+
+
+@teams_router.put("/{team_id}/follow", status_code=status.HTTP_204_NO_CONTENT, dependencies=_follow)
+async def follow_team(team_id: uuid.UUID, user: CurrentUser, session: SessionDep) -> None:
+    await follows.follow_team(session, team_id, user)
+
+
+@teams_router.delete("/{team_id}/follow", status_code=status.HTTP_204_NO_CONTENT, dependencies=_follow)
+async def unfollow_team(team_id: uuid.UUID, user: CurrentUser, session: SessionDep) -> None:
+    await follows.unfollow_team(session, team_id, user)

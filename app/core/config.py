@@ -88,6 +88,42 @@ class Settings(BaseSettings):
     # console | smtp | memory. Empty: smtp when SMTP_HOST is set, otherwise console.
     email_provider: str | None = None
 
+    # --- Google service account (push notifications and Play Integrity) -----------------------
+    # The JSON key of a Google Cloud service account in the Firebase project, either as a file path
+    # or inline. Empty: push notifications are printed to the log (development) and Play Integrity
+    # tokens cannot be decoded. See docs/NOTIFICATIONS_SETUP.md.
+    google_service_account_file: str | None = None
+    google_service_account_json: SecretStr | None = None
+
+    # --- Push notifications ---------------------------------------------------------------------
+    # fcm | console | memory. Empty: fcm when a service account is configured, otherwise console.
+    push_provider: str | None = None
+    push_hourly_cap: int = 6  # pushes per person per hour (security alerts are never capped)
+    push_daily_low_priority_cap: int = 3  # review prompts, fixture lists, replies: pushes per day
+    notification_retention_days: int = 90  # inbox history kept per person
+
+    # --- Play Integrity ---------------------------------------------------------------------------
+    # off: tokens are ignored (development, debug builds). monitor: verdicts are checked and logged
+    # but never block. enforce: protected endpoints (sign-up, sign-in, password reset, bookings,
+    # reviews, new venues) reject requests without a passing verdict.
+    play_integrity_mode: str = "off"
+    android_package_name: str = "com.sportspot.app"
+    # SHA-256 digests of the app signing certificate (Play Console > App integrity), base64url or
+    # hex. Empty: any certificate Play recognizes for the package.
+    play_integrity_cert_digests: list[str] = Field(default_factory=list)
+    # MEETS_DEVICE_INTEGRITY (default, genuine Android devices) or MEETS_BASIC_INTEGRITY (also lets
+    # through older or unlocked devices).
+    play_integrity_device_label: str = "MEETS_DEVICE_INTEGRITY"
+    play_integrity_max_age_seconds: int = 120
+
+    @field_validator("play_integrity_mode")
+    @classmethod
+    def _check_integrity_mode(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v not in ("off", "monitor", "enforce"):
+            raise ValueError("PLAY_INTEGRITY_MODE must be off, monitor or enforce")
+        return v
+
     @field_validator("currency")
     @classmethod
     def _lower_currency(cls, v: str) -> str:
@@ -107,6 +143,8 @@ class Settings(BaseSettings):
                 raise ValueError("RATE_LIMITS_ENABLED can't be turned off in production")
             if self.email_provider in ("console", "memory") or (not self.email_provider and not self.smtp_host):
                 raise ValueError("A real email provider (SMTP_HOST) is required in production")
+            if self.play_integrity_mode != "off" and not self.google_service_account_configured:
+                raise ValueError("PLAY_INTEGRITY_MODE needs a Google service account to decode tokens")
         return self
 
     @property
@@ -120,6 +158,10 @@ class Settings(BaseSettings):
     @property
     def facebook_enabled(self) -> bool:
         return bool(self.facebook_app_id and self.facebook_app_secret)
+
+    @property
+    def google_service_account_configured(self) -> bool:
+        return bool(self.google_service_account_file or self.google_service_account_json)
 
     @property
     def payments_enabled(self) -> bool:
