@@ -29,15 +29,22 @@ def _token() -> str:
     return "fcm_" + secrets.token_urlsafe(48)
 
 
+def midday_zone() -> str:
+    """A time zone where it is about noon right now, so tests never depend on the time of day they
+    run at: low-priority messages only go out in the daytime, and quiet hours hold the rest."""
+    offset = 12 - datetime.now(UTC).hour  # -11 ... +12, all valid Etc/GMT zones (sign inverted)
+    return f"Etc/GMT{-offset:+d}"
+
+
 async def add_device(client: AsyncClient, account: dict[str, Any], *, quiet: bool = False) -> str:
     token = _token()
     resp = await client.put(
         f"{API}/me/push-devices",
         headers=account["headers"],
-        json={"token": token, "app_version": "1.0.0", "timezone": "Europe/Athens"},
+        json={"token": token, "app_version": "1.0.0", "timezone": midday_zone()},
     )
     assert resp.status_code == 204, resp.text
-    if not quiet:  # tests must not depend on the time of day they run at
+    if not quiet:
         resp = await client.patch(
             f"{API}/me/notification-settings", headers=account["headers"], json={"quiet_hours_enabled": False}
         )
@@ -240,7 +247,7 @@ async def test_booking_notifies_player_and_venue_and_cancellation_notifies_the_o
 async def test_venue_cancellation_is_critical_and_explains_why(client: AsyncClient) -> None:
     venue = await setup_venue(client)
     player = await register(client)
-    token = await add_device(client, player, quiet=True)  # quiet hours on: a cancellation still goes out
+    token = await add_device(client, player, quiet=True)
     booking = await book(client, venue, player)
     resp = await client.post(
         f"{API}/owner/bookings/{booking['id']}/cancel", headers=venue["h"], json={"reason": "Pitch flooded"}
@@ -341,14 +348,6 @@ async def test_review_prompt_after_the_game_once_per_venue(client: AsyncClient) 
     venue = await setup_venue(client)
     player = await register(client)
     token = await add_device(client, player)
-    # Review prompts only arrive in the daytime: use a time zone where it is midday now.
-    offset = 12 - datetime.now(UTC).hour
-    resp = await client.put(
-        f"{API}/me/push-devices",
-        headers=player["headers"],
-        json={"token": token, "timezone": f"Etc/GMT{-offset:+d}"},
-    )
-    assert resp.status_code == 204
     first, second = await book(client, venue, player, 10), await book(client, venue, player, 12)
     now = datetime.now(UTC)
     async with SessionFactory() as session, session.begin():
