@@ -146,8 +146,8 @@ async def social_sign_in(
             raise Unauthorized("This account is no longer active", code="account_inactive")
         if profile.provider != AuthProvider.GOOGLE:
             raise Conflict(
-                "You already have an account with this email. Sign in with it, then connect "
-                f"{profile.provider.value.title()} from Account security.",
+                "You already have an account with this email. Sign in the way you usually do, then connect "
+                f"{profile.provider.value.title()} in Sign-in & security.",
                 code="account_exists",
             )
         if existing.email_verified_at is None:
