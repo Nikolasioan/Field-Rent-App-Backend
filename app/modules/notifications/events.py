@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.time import utcnow
 from app.modules.notifications.catalog import NotificationType as T
-from app.modules.notifications.service import cancel_pending, notify, withdraw_batch_item
+from app.modules.notifications.service import announced, cancel_pending, notify, withdraw_batch_item
 
 if TYPE_CHECKING:
     from app.modules.bookings.models import Booking
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 _EXCERPT = 140
 
 
-def _excerpt(text: str | None) -> str | None:
+def excerpt(text: str | None) -> str | None:
     if not text:
         return None
     text = " ".join(text.split())
@@ -55,6 +55,17 @@ def booking_data(booking: "Booking") -> dict[str, Any]:
     }
 
 
+def _venue_batch(booking: "Booking", kind: str) -> tuple[str, dict[str, Any]]:
+    """Venue-side booking news is collected per venue: one item per booking."""
+    data = booking_data(booking)
+    return f"{kind}:{booking.company_id}", {
+        "company_id": data["company_id"],
+        "venue": data["venue"],
+        "tz": data["tz"],
+        "items": [data],
+    }
+
+
 async def booking_confirmed(session: AsyncSession, booking: "Booking") -> None:
     data = booking_data(booking)
     ref = booking_ref(booking.id)
@@ -70,13 +81,15 @@ async def booking_confirmed(session: AsyncSession, booking: "Booking") -> None:
         )
     owner_id = booking.company.owner_id
     if booking.created_by_id != owner_id:  # the venue doesn't need a push for a booking it entered itself
+        batch_key, venue_data = _venue_batch(booking, "venue_bookings")
         await notify(
             session,
             owner_id,
             T.VENUE_NEW_BOOKING,
-            data,
-            ref=ref,
+            venue_data,
             dedup_key=f"venue_new:{booking.id}",
+            batch_key=batch_key,
+            item_key="booking_id",
             expires_at=booking.end_at,
         )
 
@@ -86,6 +99,11 @@ async def booking_cancelled(session: AsyncSession, booking: "Booking") -> None:
 
     ref = booking_ref(booking.id)
     await cancel_pending(session, ref)  # reminders, unsent confirmations
+    booking_id = str(booking.id)
+    owner_id = booking.company.owner_id
+    # A booking the venue hasn't heard about yet (held by quiet hours, or in a batch) is simply
+    # taken out again: "new booking" followed by "booking cancelled" would be noise.
+    await withdraw_batch_item(session, f"venue_bookings:{booking.company_id}", booking_id, "booking_id")
     if booking.end_at <= utcnow():
         return
     data = {
@@ -95,14 +113,19 @@ async def booking_cancelled(session: AsyncSession, booking: "Booking") -> None:
     }
     if booking.cancelled_by == CancelledBy.COMPANY and booking.user_id is not None:
         await notify(session, booking.user_id, T.BOOKING_CANCELLED, data, ref=ref, dedup_key=f"cancelled:{booking.id}")
-    elif booking.cancelled_by == CancelledBy.PLAYER:
+    elif booking.cancelled_by == CancelledBy.PLAYER and await announced(
+        session, T.VENUE_NEW_BOOKING, "booking_id", booking_id, owner_id
+    ):
+        batch_key, venue_data = _venue_batch(booking, "venue_cancellations")
+        venue_data["items"] = [data]
         await notify(
             session,
-            booking.company.owner_id,
+            owner_id,
             T.VENUE_BOOKING_CANCELLED,
-            data,
-            ref=ref,
+            venue_data,
             dedup_key=f"venue_cancelled:{booking.id}",
+            batch_key=batch_key,
+            item_key="booking_id",
             expires_at=booking.end_at,
         )
 
@@ -128,11 +151,18 @@ async def review_posted(session: AsyncSession, review: "Review", company: "Compa
         {
             "company_id": str(company.id),
             "venue": company.name,
-            "rating": review.rating,
-            "author": author_name,
-            "excerpt": _excerpt(review.comment),
+            "items": [
+                {
+                    "review_id": str(review.id),
+                    "rating": review.rating,
+                    "author": author_name,
+                    "excerpt": excerpt(review.comment),
+                }
+            ],
         },
         dedup_key=f"review:{review.id}",
+        batch_key=f"venue_reviews:{company.id}",
+        item_key="review_id",
         expires_at=utcnow() + timedelta(days=7),
     )
 
@@ -143,7 +173,7 @@ async def review_replied(session: AsyncSession, review: "Review", company: "Comp
         session,
         review.user_id,
         T.REVIEW_REPLY,
-        {"company_id": str(company.id), "venue": company.name, "excerpt": _excerpt(review.owner_reply)},
+        {"company_id": str(company.id), "venue": company.name, "excerpt": excerpt(review.owner_reply)},
         # One notification per reply; editing a reply a minute later doesn't notify again.
         dedup_key=f"reply:{review.id}",
         expires_at=utcnow() + timedelta(days=7),
@@ -186,11 +216,13 @@ async def fixtures_published(session: AsyncSession, league: "League", actor: "Us
 
     team_ids = (await session.scalars(select(Team.id).where(Team.league_id == league.id))).all()
     followers = await league_followers(session, league.id, team_ids) - {actor.id}
+    # Fixtures drawn again after followers already saw them are an update, not news.
+    updated = await announced(session, T.LEAGUE_FIXTURES, "league_id", str(league.id))
     await notify(
         session,
         followers,
         T.LEAGUE_FIXTURES,
-        {"league_id": str(league.id), "league": league.name, "items": []},
+        {"league_id": str(league.id), "league": league.name, "items": [], "updated": updated},
         batch_key=f"fixtures:{league.id}",
     )
 
@@ -234,6 +266,8 @@ async def match_result(
         "away": away,
         "home_score": match.home_score,
         "away_score": match.away_score,
+        # Followers already saw a score for this match: this one is a correction.
+        "corrected": await announced(session, T.MATCH_RESULTS, "match_id", str(match.id)),
     }
     await notify(
         session,

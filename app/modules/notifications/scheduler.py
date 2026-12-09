@@ -4,14 +4,16 @@ Each run looks for bookings and matches that have reached a reminder moment and 
 notification with a dedup key, so running every minute on several workers never sends anything
 twice, and a booking that was moved or cancelled simply stops matching.
 
-- Day-before reminder: 24 hours before (only for bookings made more than 26 hours ahead).
+- Day-before reminder: at 19:00 the evening before, in the player's time zone, when people plan
+  their next day (not for bookings made that evening, nor if the game is less than 4 hours away).
 - "Starts soon" reminder: 2 hours before (only for bookings made more than 3 hours ahead).
 - Review prompt: an hour after the game, if the player hasn't reviewed that venue yet and wasn't
   asked about it in the last 30 days.
 - Match day: 3 hours before kick-off, to followers of either team.
 """
 
-from datetime import timedelta
+from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import String, and_, cast, exists, func, select
 from sqlalchemy.orm import selectinload
@@ -21,10 +23,19 @@ from app.core.time import utcnow
 from app.modules.bookings.models import Booking, BookingStatus
 from app.modules.notifications.catalog import NotificationType as T
 from app.modules.notifications.events import booking_data, booking_ref, team_followers
-from app.modules.notifications.models import Notification
+from app.modules.notifications.models import Notification, NotificationSettings
+from app.modules.notifications.policy import zone
 from app.modules.notifications.service import notify
 
 _LIMIT = 500
+EVENING = time(19, 0)
+_DAY_REMINDER_MIN_LEAD = timedelta(hours=4)  # closer than this, the "starts soon" reminder covers it
+
+
+def evening_before(start_at: datetime, tz: ZoneInfo) -> datetime:
+    """When the day-before reminder goes out: 19:00 the evening before, in the player's time zone."""
+    day_before = start_at.astimezone(tz).date() - timedelta(days=1)
+    return datetime.combine(day_before, EVENING, tzinfo=tz).astimezone(UTC)
 
 
 async def queue_booking_reminders() -> None:
@@ -36,17 +47,36 @@ async def queue_booking_reminders() -> None:
             .options(selectinload(Booking.field), selectinload(Booking.company))
             .limit(_LIMIT)
         )
-        day_before = (
+        # The evening before is at most ~29 hours ahead (a 23:59 game, 19:00 the day before).
+        reminded = exists().where(
+            Notification.dedup_key == func.concat("reminder_day:", cast(Booking.id, String)),
+            Notification.user_id == Booking.user_id,
+        )
+        upcoming = (
             await session.scalars(
                 base.where(
-                    Booking.start_at > now + timedelta(hours=20),
-                    Booking.start_at <= now + timedelta(hours=24),
-                    Booking.created_at <= Booking.start_at - timedelta(hours=26),
-                )
+                    Booking.start_at > now + _DAY_REMINDER_MIN_LEAD,
+                    Booking.start_at <= now + timedelta(hours=30),
+                    ~reminded,
+                ).order_by(Booking.start_at)
             )
         ).all()
-        for booking in day_before:
+        zones = {
+            user_id: tz
+            for user_id, tz in (
+                await session.execute(
+                    select(NotificationSettings.user_id, NotificationSettings.timezone).where(
+                        NotificationSettings.user_id.in_({b.user_id for b in upcoming})
+                    )
+                )
+            ).all()
+        }
+        for booking in upcoming:
             assert booking.user_id is not None
+            send_at = evening_before(booking.start_at, zone(zones.get(booking.user_id)))
+            # Only when it's time, and not for a booking made that evening (it's fresh in mind).
+            if now < send_at or booking.created_at > send_at - timedelta(hours=1):
+                continue
             await notify(
                 session,
                 booking.user_id,
@@ -54,7 +84,7 @@ async def queue_booking_reminders() -> None:
                 booking_data(booking),
                 ref=booking_ref(booking.id),
                 dedup_key=f"reminder_day:{booking.id}",
-                expires_at=booking.start_at - timedelta(hours=4),
+                expires_at=booking.start_at - _DAY_REMINDER_MIN_LEAD,
             )
         soon = (
             await session.scalars(
