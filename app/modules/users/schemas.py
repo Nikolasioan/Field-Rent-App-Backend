@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import StringConstraints, field_validator
+from pydantic import StringConstraints
 
 from app.core.schemas import Name, Phone, RequestModel, ResponseModel
 from app.modules.users.models import UserRole
@@ -25,6 +25,10 @@ class UserOut(ResponseModel):
     phone: str | None
     role: UserRole
     created_at: datetime
+    email_verified: bool
+    has_password: bool
+    # Linked sign-in providers: "google", "facebook".
+    providers: list[str]
 
 
 class PublicUserOut(ResponseModel):
@@ -39,12 +43,7 @@ class UpdateMeRequest(RequestModel):
     phone: Phone | None = None
 
 
-class ChangePasswordRequest(RequestModel):
-    current_password: Annotated[str, StringConstraints(max_length=128)]
-    new_password: Password
-
-    _strength = field_validator("new_password")(validate_password_strength)
-
-
 class DeleteAccountRequest(RequestModel):
-    password: Annotated[str, StringConstraints(max_length=128)]
+    # Accounts with a password confirm with it; Google/Facebook-only accounts with an emailed code.
+    password: Annotated[str, StringConstraints(max_length=128)] | None = None
+    code: Annotated[str, StringConstraints(pattern=r"^\d{6}$")] | None = None

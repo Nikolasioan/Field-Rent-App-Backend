@@ -1,7 +1,7 @@
 """Import every model so SQLAlchemy's metadata (and Alembic autogenerate) sees all tables."""
 
 from app.db.base import Base
-from app.modules.auth.models import PasswordResetCode, RefreshToken
+from app.modules.auth.models import OneTimeCode, RefreshToken, SocialIdentity
 from app.modules.availability.models import AvailabilityException, AvailabilityRule
 from app.modules.bookings.models import Booking
 from app.modules.companies.models import Company
@@ -24,13 +24,14 @@ __all__ = [
     "League",
     "Match",
     "MatchEvent",
-    "PasswordResetCode",
+    "OneTimeCode",
     "Payment",
     "Player",
     "PlayerMatchStat",
     "ProcessedWebhookEvent",
     "RefreshToken",
     "Review",
+    "SocialIdentity",
     "Team",
     "User",
 ]

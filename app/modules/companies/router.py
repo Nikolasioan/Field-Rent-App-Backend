@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, UploadFile, status
 
-from app.api.deps import CurrentOwner, OptionalUser, Pagination, SessionDep
+from app.api.deps import CurrentOwner, OptionalUser, Pagination, SessionDep, VerifiedOwner
 from app.core.schemas import Page
 from app.modules.companies import service
 from app.modules.companies.schemas import (
@@ -61,7 +61,7 @@ async def my_companies(owner: CurrentOwner, session: SessionDep) -> list[OwnerCo
 
 
 @owner_router.post("", response_model=OwnerCompanyOut, status_code=status.HTTP_201_CREATED)
-async def create_company(data: CompanyCreate, owner: CurrentOwner, session: SessionDep) -> OwnerCompanyOut:
+async def create_company(data: CompanyCreate, owner: VerifiedOwner, session: SessionDep) -> OwnerCompanyOut:
     return await service.create_company(session, owner, data)
 
 

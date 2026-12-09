@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.database import SessionFactory
 from app.core.security import hash_password
+from app.core.time import utcnow
 from app.modules.availability.models import AvailabilityRule
 from app.modules.companies.models import Company
 from app.modules.fields.models import Field, Sport, Surface
@@ -144,6 +145,7 @@ async def main() -> None:
         owner = User(
             email="owner@demo.app",
             password_hash=hash_password("Demo1234"),
+            email_verified_at=utcnow(),
             full_name="Demo Owner",
             phone="+30 210 0000000",
             role=UserRole.OWNER,
@@ -151,6 +153,7 @@ async def main() -> None:
         player = User(
             email="player@demo.app",
             password_hash=hash_password("Demo1234"),
+            email_verified_at=utcnow(),
             full_name="Demo Player",
             phone="+30 690 0000000",
             role=UserRole.PLAYER,

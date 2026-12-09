@@ -12,6 +12,11 @@ os.environ.update(
     STRIPE_PUBLISHABLE_KEY="pk_test_dummy",
     LOG_LEVEL="WARNING",
     JWT_SECRET="test-secret-that-is-long-enough-for-hs256-0123456789",
+    EMAIL_PROVIDER="memory",
+    EMAIL_CODE_RESEND_SECONDS="0",
+    GOOGLE_CLIENT_IDS='["test-client.apps.googleusercontent.com"]',
+    FACEBOOK_APP_ID="1234567890",
+    FACEBOOK_APP_SECRET="facebook-test-secret",
 )
 
 import itertools
@@ -27,6 +32,7 @@ from sqlalchemy import text
 
 from app.core import rate_limit
 from app.core.database import engine
+from app.core.email import MemoryProvider, get_email_provider, wait_for_pending_emails
 from app.db.models import Base
 from app.main import app
 from app.modules.payments import gateway as gateway_module
@@ -94,6 +100,29 @@ async def _clean() -> AsyncIterator[None]:
     async with engine.begin() as conn:
         await conn.execute(text(f"TRUNCATE {tables} CASCADE"))
     await rate_limit.get_backend().reset()
+    mailbox().outbox.clear()
+
+
+def mailbox() -> MemoryProvider:
+    provider = get_email_provider()
+    assert isinstance(provider, MemoryProvider)
+    return provider
+
+
+async def last_email(to: str) -> Any:
+    """The most recent email sent to an address (after the request's transaction committed)."""
+    await wait_for_pending_emails()
+    messages = [m for m in mailbox().outbox if m.to == to.lower()]
+    assert messages, f"no email sent to {to}"
+    return messages[-1]
+
+
+async def last_code(to: str) -> str:
+    import re
+
+    match = re.search(r"\b(\d{6})\b", (await last_email(to)).text)
+    assert match, "no code in email"
+    return match.group(1)
 
 
 @pytest.fixture
@@ -113,7 +142,10 @@ async def client() -> AsyncIterator[AsyncClient]:
 _emails = itertools.count(1)
 
 
-async def register(client: AsyncClient, account_type: str = "player", **extra: Any) -> dict[str, Any]:
+async def register(
+    client: AsyncClient, account_type: str = "player", *, verified: bool = True, **extra: Any
+) -> dict[str, Any]:
+    """Create an account. By default its email is confirmed too, like most users' accounts."""
     email = extra.pop("email", f"user{next(_emails)}-{uuid.uuid4().hex[:6]}@example.com")
     resp = await client.post(
         f"{API}/auth/register",
@@ -123,6 +155,14 @@ async def register(client: AsyncClient, account_type: str = "player", **extra: A
     await rate_limit.get_backend().reset()  # helpers shouldn't consume the per-IP signup budget
     data = resp.json()
     data["headers"] = {"Authorization": f"Bearer {data['access_token']}"}
+    data["email"] = email
+    if verified:
+        resp = await client.post(
+            f"{API}/auth/email/verify", headers=data["headers"], json={"code": await last_code(email)}
+        )
+        assert resp.status_code == 200, resp.text
+        data["user"] = resp.json()
+        await rate_limit.get_backend().reset()
     return data
 
 

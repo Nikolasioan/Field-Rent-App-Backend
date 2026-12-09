@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter
 
+from app.modules.auth.router import account_router
 from app.modules.auth.router import router as auth_router
 from app.modules.availability.router import owner_router as availability_owner_router
 from app.modules.availability.router import public_router as availability_router
@@ -26,6 +27,7 @@ for router in (
     auth_router,
     favorites_router,  # before users_router: /me/favorites must not be shadowed
     users_router,
+    account_router,
     companies_router,
     fields_router,
     availability_router,

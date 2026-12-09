@@ -3,9 +3,13 @@ import uuid
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.errors import Conflict, Unauthorized, ValidationFailed
-from app.core.security import hash_password, verify_password
+from app.core.security import verify_password
 from app.core.time import utcnow
+from app.modules.auth import emails
+from app.modules.auth.codes import consume_code, invalidate_codes, issue_code
+from app.modules.auth.models import CodePurpose
 from app.modules.auth.service import revoke_all_sessions
 from app.modules.bookings.models import Booking, BookingStatus
 from app.modules.companies.models import Company
@@ -26,20 +30,21 @@ async def update_me(session: AsyncSession, user: User, data: UpdateMeRequest) ->
     return UserOut.model_validate(user)
 
 
-async def change_password(session: AsyncSession, user: User, current: str, new: str) -> None:
-    if not verify_password(current, user.password_hash):
-        raise Unauthorized("Current password is incorrect", code="invalid_credentials")
-    if current == new:
-        raise ValidationFailed("The new password must be different", code="same_password")
-    user.password_hash = hash_password(new)
-    await revoke_all_sessions(session, user.id)  # sign out every other device
+async def send_deletion_code(session: AsyncSession, user: User) -> None:
+    """Accounts without a password (Google/Facebook only) confirm deletion with an emailed code."""
+    ttl = get_settings().email_code_ttl_minutes
+    code = await issue_code(session, user, CodePurpose.ACCOUNT_DELETION, ttl)
+    emails.account_deletion_code(session, user, code, ttl)
 
 
-async def delete_account(session: AsyncSession, user: User, password: str) -> None:
+async def delete_account(session: AsyncSession, user: User, password: str | None, code: str | None) -> None:
     """GDPR / Play Store account deletion: personal data is erased, booking records are anonymised
     (companies keep their accounting history without knowing who the customer was)."""
-    if not verify_password(password, user.password_hash):
-        raise Unauthorized("Password is incorrect", code="invalid_credentials")
+    if user.password_hash is not None:
+        if not password or not verify_password(password, user.password_hash):
+            raise Unauthorized("Password is incorrect", code="invalid_credentials")
+    elif not code:
+        raise ValidationFailed("Enter the code we emailed you", code="code_required")
     now = utcnow()
     upcoming = await session.scalar(
         select(func.count()).where(
@@ -68,10 +73,17 @@ async def delete_account(session: AsyncSession, user: User, password: str) -> No
         booking.customer_email = None
         booking.notes = None
 
+    if user.password_hash is None and code:
+        await consume_code(session, user, CodePurpose.ACCOUNT_DELETION, code)
+
+    emails.security_notice(session, user, "account_deleted")
+    user.identities.clear()  # frees the Google/Facebook accounts to sign up again
+    await invalidate_codes(session, user)
     await revoke_all_sessions(session, user.id)
     user.email = f"deleted-{user.id}@deleted.invalid"
     user.full_name = "Deleted user"
     user.phone = None
-    user.password_hash = hash_password(uuid.uuid4().hex)
+    user.password_hash = None
+    user.email_verified_at = None
     user.is_active = False
     user.deleted_at = now

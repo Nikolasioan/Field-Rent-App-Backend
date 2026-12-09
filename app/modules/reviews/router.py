@@ -2,7 +2,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, status
 
-from app.api.deps import CurrentOwner, CurrentUser, OptionalUser, Pagination, SessionDep
+from app.api.deps import CurrentOwner, CurrentUser, OptionalUser, Pagination, SessionDep, VerifiedUser
 from app.core.rate_limit import RateLimit
 from app.core.schemas import Page
 from app.modules.reviews import service
@@ -33,7 +33,7 @@ async def review_summary(company_id: uuid.UUID, session: SessionDep, user: Optio
     response_model=ReviewOut,
     dependencies=[Depends(RateLimit("review_write", limit=20, window_seconds=3600))],
 )
-async def upsert_my_review(company_id: uuid.UUID, data: ReviewIn, user: CurrentUser, session: SessionDep) -> ReviewOut:
+async def upsert_my_review(company_id: uuid.UUID, data: ReviewIn, user: VerifiedUser, session: SessionDep) -> ReviewOut:
     return await service.upsert_my_review(session, company_id, user, data)
 
 

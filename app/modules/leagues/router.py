@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
 
-from app.api.deps import CurrentUser, OptionalUser, Pagination, SessionDep
+from app.api.deps import CurrentUser, OptionalUser, Pagination, SessionDep, VerifiedUser
 from app.core.rate_limit import RateLimit
 from app.core.schemas import Page
 from app.modules.fields.models import Sport
@@ -63,7 +63,7 @@ async def list_leagues(
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(RateLimit("league_create", limit=10, window_seconds=3600))],
 )
-async def create_league(data: LeagueCreate, user: CurrentUser, session: SessionDep) -> LeagueOut:
+async def create_league(data: LeagueCreate, user: VerifiedUser, session: SessionDep) -> LeagueOut:
     return await service.create_league(session, user, data)
 
 
