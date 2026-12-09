@@ -31,6 +31,18 @@ manage their fields, opening hours and bookings in the same app.
   delete the account. Security emails for every sensitive change. See
   [docs/ACCOUNTS_SETUP.md](docs/ACCOUNTS_SETUP.md) for the keys to create.
 
+**Notifications**
+- Push notifications for the moments that matter: booking confirmed or cancelled, reminders the day
+  before and two hours before a game, a review prompt after playing, replies to your reviews; for
+  venues new bookings, cancellations, new reviews and payouts ready; for followed leagues and teams
+  new fixtures, match changes, results and match-day reminders; new sign-ins and security changes.
+- Professional delivery rules: quiet hours in the person's timezone, hourly and daily caps,
+  low-priority messages only in the daytime, bursts merged into one ("3 new results"), duplicates
+  suppressed, reminders withdrawn when a booking is cancelled, stale messages dropped.
+- An inbox with unread count, per-category settings matching the Android channels, Greek and English
+  text, and deep links to the right screen. See
+  [docs/NOTIFICATIONS_SETUP.md](docs/NOTIFICATIONS_SETUP.md) for the Firebase keys.
+
 **Venue owners**
 - Several venues per owner, each with any number of fields of any sport.
 - Dashboard: today's bookings, next 7 days, revenue and bookings this month, occupancy,
@@ -177,6 +189,14 @@ The API assumes every request may be hand-crafted (curl, scripts), not sent by t
   else); results are validated against the sport's rules and the teams' own rosters, so nobody can
   post impossible scores or stats for players of another team. Captains' phone numbers are shown to
   the organizer only.
+- **Play Integrity**: sign-up, sign-in, password reset, booking, reviews and venue creation can
+  require a Play Integrity token bound to the exact request (method, path, body hash), proving the
+  call comes from the genuine app from Google Play on a genuine device. Tokens are single-use and
+  must be under 2 minutes old; `monitor` mode logs failures before `enforce` rejects them.
+- **Notifications**: push devices are tied to their sign-in session, so a signed-out or revoked
+  device stops receiving the account's notifications; tapping a notification only opens screens
+  through a non-exported activity, so other apps can't inject links; settings and inbox are
+  per-account (`404` for anyone else's notification).
 - **Payments**: Stripe webhooks are signature-verified and processed exactly once; card data never
   touches the API (PaymentSheet talks to Stripe directly).
 - **Uploads**: size-limited, decoded and re-encoded with Pillow (strips metadata and anything that
@@ -189,6 +209,4 @@ The API assumes every request may be hand-crafted (curl, scripts), not sent by t
 
 ## Possible next steps
 
-- Push notifications (Firebase Cloud Messaging) for booking reminders and venue alerts.
-- Play Integrity API attestation if you want to restrict the API to genuine installs of the app.
 - An admin web console for support and moderation.

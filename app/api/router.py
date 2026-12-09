@@ -15,6 +15,7 @@ from app.modules.fields.router import owner_router as fields_owner_router
 from app.modules.fields.router import public_router as fields_router
 from app.modules.leagues.router import leagues_router, matches_router, players_router, teams_router
 from app.modules.legal.router import router as legal_router
+from app.modules.notifications.router import router as notifications_router
 from app.modules.payments.router import owner_router as payments_owner_router
 from app.modules.payments.router import router as payments_router
 from app.modules.reviews.router import owner_router as reviews_owner_router
@@ -27,6 +28,7 @@ api_router = APIRouter()
 for router in (
     auth_router,
     favorites_router,  # before users_router: /me/favorites must not be shadowed
+    notifications_router,
     users_router,
     account_router,
     companies_router,

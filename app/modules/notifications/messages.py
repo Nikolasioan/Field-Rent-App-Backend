@@ -1,0 +1,287 @@
+"""Notification wording in English and Greek.
+
+Short and specific, like the best apps: the title says what happened, the body says the details
+that matter (where, when, what to do). Times are shown in the venue's or league's time zone, the
+way the app shows them, with "today" and "tomorrow" when that is clearer than a date.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Literal
+
+from app.modules.notifications.catalog import NotificationType as T
+from app.modules.notifications.policy import zone
+
+Locale = Literal["en", "el"]
+
+_EN_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_EN_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_EL_DAYS = ("Δευ", "Τρί", "Τετ", "Πέμ", "Παρ", "Σάβ", "Κυρ")
+_EL_MONTHS = ("Ιαν", "Φεβ", "Μαρ", "Απρ", "Μαΐ", "Ιουν", "Ιουλ", "Αυγ", "Σεπ", "Οκτ", "Νοε", "Δεκ")
+
+_PROVIDERS = {"google": "Google", "facebook": "Facebook"}
+
+
+@dataclass(frozen=True)
+class Rendered:
+    title: str
+    body: str
+    link: str
+
+
+def when(iso: str | None, tz_name: str | None, locale: Locale, now: datetime) -> str:
+    """'Today 19:00', 'Tomorrow 09:30' or 'Sat 12 Dec, 19:00' (Greek: 'Σήμερα 19:00'...)."""
+    if not iso:
+        return "Ώρα προς ανακοίνωση" if locale == "el" else "Time to be announced"
+    tz = zone(tz_name)
+    local = datetime.fromisoformat(iso).astimezone(tz)
+    days = (local.date() - now.astimezone(tz).date()).days
+    clock = f"{local:%H:%M}"
+    if days == 0:
+        return f"{'Σήμερα' if locale == 'el' else 'Today'} {clock}"
+    if days == 1:
+        return f"{'Αύριο' if locale == 'el' else 'Tomorrow'} {clock}"
+    weekdays, months = (_EL_DAYS, _EL_MONTHS) if locale == "el" else (_EN_DAYS, _EN_MONTHS)
+    return f"{weekdays[local.weekday()]} {local.day} {months[local.month - 1]}, {clock}"
+
+
+def _clock(iso: str, tz_name: str | None) -> str:
+    return f"{datetime.fromisoformat(iso).astimezone(zone(tz_name)):%H:%M}"
+
+
+def _place(d: dict[str, Any]) -> str:
+    return f"{d['field']} · {d['venue']}"
+
+
+def _first(name: str) -> str:
+    return (name or "").split(" ")[0]
+
+
+def _score(item: dict[str, Any]) -> str:
+    return f"{item['home']} {item['home_score']}–{item['away_score']} {item['away']}"
+
+
+# --- One renderer per type ----------------------------------------------------------------------
+
+
+def _booking_confirmed(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    at = when(d["start"], d["tz"], lc, now)
+    if lc == "el":
+        return "Η κράτηση επιβεβαιώθηκε", f"{_place(d)} · {at}. Κωδικός {d['reference']}."
+    return "Booking confirmed", f"{_place(d)} · {at}. Reference {d['reference']}."
+
+
+def _booking_cancelled(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    at = when(d["start"], d["tz"], lc, now)
+    reason = d.get("reason")
+    if lc == "el":
+        body = f"Το {d['venue']} ακύρωσε την κράτησή σου ({d['field']}, {at})."
+        if reason:
+            body += f" Λόγος: {reason}."
+        if d.get("refunded"):
+            body += " Τα χρήματα επιστρέφονται στην κάρτα σου."
+        return "Η κράτησή σου ακυρώθηκε", body
+    body = f"{d['venue']} cancelled your booking ({d['field']}, {at})."
+    if reason:
+        body += f" Reason: {reason}."
+    if d.get("refunded"):
+        body += " Your payment is being refunded to your card."
+    return "Your booking was cancelled", body
+
+
+def _reminder_day(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    at = when(d["start"], d["tz"], lc, now)  # "Tomorrow 19:00" (or "Today" if held by quiet hours)
+    hours = d.get("cancel_hours")
+    if lc == "el":
+        note = f" Δωρεάν ακύρωση έως {hours} ώρες πριν." if hours else ""
+        return f"Το παιχνίδι σου: {at}", f"{_place(d)}.{note}"
+    note = f" Free cancellation up to {hours}h before." if hours else ""
+    return f"Your game: {at}", f"{_place(d)}.{note}"
+
+
+def _reminder_soon(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    clock = _clock(d["start"], d["tz"])
+    if lc == "el":
+        return f"Το παιχνίδι σου ξεκινά στις {clock}", f"{_place(d)}. Πάτα για οδηγίες και στοιχεία επικοινωνίας."
+    return f"Your game starts at {clock}", f"{_place(d)}. Tap for directions and the venue's contact."
+
+
+def _review_prompt(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    if lc == "el":
+        return (
+            f"Πώς ήταν το παιχνίδι στο {d['venue']};",
+            "Βαθμολόγησε το γήπεδο και βοήθησε άλλους παίκτες να διαλέξουν.",
+        )
+    return f"How was your game at {d['venue']}?", "Rate the venue and help other players choose."
+
+
+def _review_reply(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    if lc == "el":
+        return f"Το {d['venue']} απάντησε στην κριτική σου", d.get("excerpt") or "Πάτα για να τη διαβάσεις."
+    return f"{d['venue']} replied to your review", d.get("excerpt") or "Tap to read it."
+
+
+def _venue_new_booking(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    at = when(d["start"], d["tz"], lc, now)
+    paid = d.get("paid_online")
+    if lc == "el":
+        pay = "πληρωμένη με κάρτα" if paid else "πληρωμή στο γήπεδο"
+        return f"Νέα κράτηση · {d['field']}", f"{d['customer']} · {at} · {d['price']} ({pay})"
+    pay = "paid by card" if paid else "pay at the venue"
+    return f"New booking · {d['field']}", f"{d['customer']} · {at} · {d['price']} ({pay})"
+
+
+def _venue_booking_cancelled(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    at = when(d["start"], d["tz"], lc, now)
+    if lc == "el":
+        return f"Ακύρωση κράτησης · {d['field']}", f"Ο/Η {d['customer']} ακύρωσε για {at}. Η ώρα είναι πάλι διαθέσιμη."
+    return f"Booking cancelled · {d['field']}", f"{d['customer']} cancelled {at}. The slot is free again."
+
+
+def _venue_payouts_ready(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    if lc == "el":
+        return "Οι πληρωμές με κάρτα ενεργοποιήθηκαν", f"Οι παίκτες μπορούν πλέον να πληρώνουν online στο {d['venue']}."
+    return "Card payments are live", f"Players can now pay online when they book {d['venue']}."
+
+
+def _venue_new_review(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    stars = "★" * int(d["rating"]) + "☆" * (5 - int(d["rating"]))
+    excerpt = d.get("excerpt")
+    if lc == "el":
+        return f"Νέα κριτική για το {d['venue']}", f"{stars} από {d['author']}" + (f": «{excerpt}»" if excerpt else "")
+    return f"New review for {d['venue']}", f"{stars} from {d['author']}" + (f": “{excerpt}”" if excerpt else "")
+
+
+def _league_fixtures(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    if lc == "el":
+        return f"{d['league']}: νέο πρόγραμμα αγώνων", "Δες πότε και πού παίζει η ομάδα σου."
+    return f"{d['league']}: new fixtures", "See when and where your team plays."
+
+
+def _match_changed(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    items: list[dict[str, Any]] = d["items"]
+    if len(items) > 1:
+        if lc == "el":
+            return f"{d['league']}: αλλαγές σε {len(items)} αγώνες", "Πάτα για να δεις το νέο πρόγραμμα."
+        return f"{d['league']}: {len(items)} matches changed", "Tap to see the updated fixtures."
+    item = items[0]
+    teams = f"{item['home']} – {item['away']}"
+    status = item.get("status")
+    if status == "postponed":
+        return (f"Αναβολή: {teams}", d["league"]) if lc == "el" else (f"Postponed: {teams}", d["league"])
+    if status == "cancelled":
+        return (f"Ακύρωση: {teams}", d["league"]) if lc == "el" else (f"Cancelled: {teams}", d["league"])
+    at = when(item.get("kickoff"), d.get("tz"), lc, now)
+    where = f" · {item['location']}" if item.get("location") else ""
+    if lc == "el":
+        return f"Νέα ώρα: {teams}", f"{at}{where} · {d['league']}"
+    return f"New time: {teams}", f"{at}{where} · {d['league']}"
+
+
+def _match_reminder(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    clock = _clock(d["kickoff"], d.get("tz"))
+    where = f" · {d['location']}" if d.get("location") else ""
+    if lc == "el":
+        return f"Ημέρα αγώνα: {d['home']} – {d['away']}", f"Σέντρα στις {clock}{where} · {d['league']}"
+    return f"Match day: {d['home']} vs {d['away']}", f"Kick-off {clock}{where} · {d['league']}"
+
+
+def _match_results(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    items: list[dict[str, Any]] = d["items"]
+    if len(items) == 1:
+        return (
+            (f"Τελικό: {_score(items[0])}", d["league"])
+            if lc == "el"
+            else (f"Full time: {_score(items[0])}", d["league"])
+        )
+    lines = ", ".join(_score(i) for i in items[:3]) + ("…" if len(items) > 3 else "")
+    if lc == "el":
+        return f"{d['league']}: {len(items)} νέα αποτελέσματα", lines
+    return f"{d['league']}: {len(items)} new results", lines
+
+
+def _new_sign_in(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    device = d.get("device") or ("άγνωστη συσκευή" if lc == "el" else "an unknown device")
+    if lc == "el":
+        return (
+            "Νέα σύνδεση στον λογαριασμό σου",
+            f"Συνδέθηκες από {device}. Δεν ήσουν εσύ; Πάτα για να την τερματίσεις.",
+        )
+    return "New sign-in to your account", f"Signed in on {device}. Wasn't you? Tap to sign it out."
+
+
+_SECURITY: dict[str, dict[Locale, str]] = {
+    "password_changed": {"en": "Your password was changed", "el": "Ο κωδικός σου άλλαξε"},
+    "password_set": {"en": "A password was added to your account", "el": "Προστέθηκε κωδικός στον λογαριασμό σου"},
+    "email_changed": {"en": "Your account email was changed", "el": "Το email του λογαριασμού σου άλλαξε"},
+    "provider_linked": {"en": "{detail} sign-in was connected", "el": "Συνδέθηκε η σύνδεση με {detail}"},
+    "provider_unlinked": {"en": "{detail} sign-in was disconnected", "el": "Αποσυνδέθηκε η σύνδεση με {detail}"},
+}
+
+
+def _security(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    detail = _PROVIDERS.get(d.get("detail", ""), d.get("detail", ""))
+    title = _SECURITY[d["event"]][lc].format(detail=detail)
+    if lc == "el":
+        return title, "Αν δεν ήσουν εσύ, άλλαξε αμέσως τον κωδικό σου και αποσύνδεσε τις άλλες συσκευές."
+    return title, "If this wasn't you, reset your password now and sign out your other devices."
+
+
+_RENDERERS: dict[T, Callable[[dict[str, Any], Locale, datetime], tuple[str, str]]] = {
+    T.BOOKING_CONFIRMED: _booking_confirmed,
+    T.BOOKING_CANCELLED: _booking_cancelled,
+    T.BOOKING_REMINDER_DAY: _reminder_day,
+    T.BOOKING_REMINDER_SOON: _reminder_soon,
+    T.REVIEW_PROMPT: _review_prompt,
+    T.REVIEW_REPLY: _review_reply,
+    T.VENUE_NEW_BOOKING: _venue_new_booking,
+    T.VENUE_BOOKING_CANCELLED: _venue_booking_cancelled,
+    T.VENUE_PAYOUTS_READY: _venue_payouts_ready,
+    T.VENUE_NEW_REVIEW: _venue_new_review,
+    T.LEAGUE_FIXTURES: _league_fixtures,
+    T.MATCH_CHANGED: _match_changed,
+    T.MATCH_REMINDER: _match_reminder,
+    T.MATCH_RESULTS: _match_results,
+    T.NEW_SIGN_IN: _new_sign_in,
+    T.SECURITY: _security,
+}
+
+
+def link_for(kind: T, d: dict[str, Any]) -> str:
+    """In-app destination. The app maps these to screens; they are never exported as intents."""
+    match kind:
+        case T.BOOKING_CONFIRMED | T.BOOKING_CANCELLED | T.BOOKING_REMINDER_DAY | T.BOOKING_REMINDER_SOON:
+            return f"sportspot://bookings/{d['booking_id']}"
+        case T.REVIEW_PROMPT:
+            return f"sportspot://venues/{d['company_id']}/reviews?write=1"
+        case T.REVIEW_REPLY:
+            return f"sportspot://venues/{d['company_id']}/reviews"
+        case T.VENUE_NEW_BOOKING | T.VENUE_BOOKING_CANCELLED:
+            return f"sportspot://owner/bookings/{d['booking_id']}"
+        case T.VENUE_PAYOUTS_READY:
+            return f"sportspot://owner/venues/{d['company_id']}/edit"
+        case T.VENUE_NEW_REVIEW:
+            return f"sportspot://owner/venues/{d['company_id']}/reviews"
+        case T.MATCH_REMINDER:
+            return f"sportspot://matches/{d['match_id']}"
+        case T.MATCH_CHANGED | T.MATCH_RESULTS:
+            items = d.get("items") or []
+            if len(items) == 1:
+                return f"sportspot://matches/{items[0]['match_id']}"
+            return f"sportspot://leagues/{d['league_id']}"
+        case T.LEAGUE_FIXTURES:
+            return f"sportspot://leagues/{d['league_id']}"
+        case T.NEW_SIGN_IN | T.SECURITY:
+            return "sportspot://account/security"
+    return "sportspot://notifications"
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def render(kind: T, data: dict[str, Any], locale: str, now: datetime) -> Rendered:
+    lc: Locale = "el" if locale == "el" else "en"
+    title, body = _RENDERERS[kind](data, lc, now)
+    return Rendered(title=_clip(title, 200), body=_clip(body, 600), link=link_for(kind, data))

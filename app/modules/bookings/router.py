@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Query, status
 
 from app.api.deps import CurrentOwner, CurrentUser, Pagination, SessionDep, VerifiedUser
+from app.core.integrity import RequireIntegrity
 from app.core.rate_limit import RateLimit
 from app.core.schemas import Page
 from app.modules.bookings import service
@@ -38,7 +39,10 @@ IdempotencyKey = Annotated[
     "",
     response_model=BookingCreatedOut,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(RateLimit("booking_create", limit=20, window_seconds=3600))],
+    dependencies=[
+        Depends(RateLimit("booking_create", limit=20, window_seconds=3600)),
+        Depends(RequireIntegrity("booking")),
+    ],
 )
 async def create_booking(
     data: BookingCreate, user: VerifiedUser, session: SessionDep, idempotency_key: IdempotencyKey = None

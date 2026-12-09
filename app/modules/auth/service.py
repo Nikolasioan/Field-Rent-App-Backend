@@ -20,10 +20,13 @@ from app.core.security import (
 )
 from app.core.time import utcnow
 from app.modules.auth import emails
+from app.modules.auth.alerts import security_alert
 from app.modules.auth.codes import InvalidCode, consume_code, issue_code
 from app.modules.auth.models import AuthMethod, AuthProvider, CodePurpose, RefreshToken, SocialIdentity
 from app.modules.auth.providers import ProviderProfile
 from app.modules.auth.schemas import AccountType, RegisterRequest, TokenResponse
+from app.modules.notifications import events as push_events
+from app.modules.notifications.service import unbind_session_devices
 from app.modules.users.models import SUPPORTED_LOCALES, User, UserRole
 from app.modules.users.schemas import UserOut
 
@@ -90,6 +93,7 @@ async def login(
         user.password_hash = hash_password(password)
     user.last_login_at = utcnow()
     user.locale = locale
+    await push_events.new_sign_in(session, user, device_name, user.last_login_at)
     return await issue_session(session, user, AuthMethod.PASSWORD, device_name)
 
 
@@ -132,6 +136,7 @@ async def social_sign_in(
             identity.email = profile.email
         user.last_login_at = now
         user.locale = locale
+        await push_events.new_sign_in(session, user, device_name, now)
         return await issue_session(session, user, method, device_name)
 
     if not profile.email or not profile.email_verified:
@@ -157,7 +162,7 @@ async def social_sign_in(
         _attach_identity(existing, profile, now)
         existing.last_login_at = now
         existing.locale = locale
-        emails.security_notice(session, existing, "provider_linked", detail=profile.provider.value)
+        await security_alert(session, existing, "provider_linked", detail=profile.provider.value)
         return await issue_session(session, existing, method, device_name)
 
     if not accept_terms:
@@ -254,6 +259,7 @@ async def revoke_all_sessions(session: AsyncSession, user_id: uuid.UUID) -> None
         .values(revoked_at=utcnow())
     )
     await session.execute(update(User).where(User.id == user_id).values(token_version=User.token_version + 1))
+    await unbind_session_devices(session, user_id=user_id)
 
 
 async def revoke_session(session: AsyncSession, family_id: uuid.UUID, user_id: uuid.UUID | None = None) -> int:
@@ -261,6 +267,7 @@ async def revoke_session(session: AsyncSession, family_id: uuid.UUID, user_id: u
     if user_id is not None:
         query = query.where(RefreshToken.user_id == user_id)
     result = await session.execute(query.values(revoked_at=utcnow()))
+    await unbind_session_devices(session, session_id=family_id)
     return int(result.rowcount)  # type: ignore[attr-defined]
 
 
@@ -355,5 +362,5 @@ async def reset_password(
     if user.email_verified_at is None:
         user.email_verified_at = utcnow()  # the code proved they read this inbox
     await revoke_all_sessions(session, user.id)
-    emails.security_notice(session, user, "password_changed" if had_password else "password_set")
+    await security_alert(session, user, "password_changed" if had_password else "password_set")
     return await issue_session(session, user, AuthMethod.EMAIL_CODE, device_name)

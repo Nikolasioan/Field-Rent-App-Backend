@@ -12,6 +12,7 @@ from app.core.errors import Conflict, NotFound, Unauthorized, ValidationFailed
 from app.core.security import hash_password, verify_password
 from app.core.time import utcnow
 from app.modules.auth import emails
+from app.modules.auth.alerts import security_alert
 from app.modules.auth.codes import consume_code, issue_code
 from app.modules.auth.models import AuthMethod, AuthProvider, CodePurpose, RefreshToken, SocialIdentity
 from app.modules.auth.providers import ProviderProfile
@@ -50,7 +51,7 @@ async def change_password(
             raise ValidationFailed("The new password must be different", code="same_password")
     user.password_hash = hash_password(new)
     await revoke_all_sessions(session, user.id)
-    emails.security_notice(session, user, "password_changed" if had_password else "password_set")
+    await security_alert(session, user, "password_changed" if had_password else "password_set")
     return await issue_session(session, user, AuthMethod.PASSWORD, device_name)
 
 
@@ -81,7 +82,7 @@ async def confirm_email_change(session: AsyncSession, user: User, code: str) -> 
         await session.flush()
     except IntegrityError as exc:
         raise Conflict("An account with this email already exists", code="email_taken") from exc
-    emails.security_notice(session, user, "email_changed", to=old_email, detail=user.email)
+    await security_alert(session, user, "email_changed", to=old_email, detail=user.email)
     return UserOut.model_validate(user)
 
 
@@ -112,7 +113,7 @@ async def link_identity(session: AsyncSession, user: User, profile: ProviderProf
         await session.flush()
     except IntegrityError as exc:
         raise Conflict("This account is already connected", code="identity_in_use") from exc
-    emails.security_notice(session, user, "provider_linked", detail=profile.provider.value)
+    await security_alert(session, user, "provider_linked", detail=profile.provider.value)
     return UserOut.model_validate(user)
 
 
@@ -124,7 +125,7 @@ async def unlink_identity(session: AsyncSession, user: User, provider: AuthProvi
         raise Conflict("Add a password first, so you can still sign in after disconnecting", code="last_sign_in_method")
     user.identities.remove(identity)
     await session.flush()
-    emails.security_notice(session, user, "provider_unlinked", detail=provider.value)
+    await security_alert(session, user, "provider_unlinked", detail=provider.value)
     return UserOut.model_validate(user)
 
 

@@ -224,7 +224,12 @@ async def _on_charge_refunded(session: AsyncSession, data: dict) -> None:  # typ
 async def _on_account_updated(session: AsyncSession, data: dict) -> None:  # type: ignore[type-arg]
     company = await session.scalar(select(Company).where(Company.stripe_account_id == str(data.get("id"))))
     if company is not None:
+        was_enabled = company.stripe_charges_enabled
         company.stripe_charges_enabled = bool(data.get("charges_enabled"))
+        if company.stripe_charges_enabled and not was_enabled:
+            from app.modules.notifications import events as push_events
+
+            await push_events.payouts_ready(session, company)
 
 
 async def _notify_confirmed(session: AsyncSession, booking: Booking) -> None:

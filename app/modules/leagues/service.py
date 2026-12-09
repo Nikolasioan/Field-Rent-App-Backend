@@ -20,6 +20,7 @@ from app.modules.leagues.access import (
     is_organizer,
     load_context,
 )
+from app.modules.leagues.follows import follows_league, follows_team
 from app.modules.leagues.models import (
     League,
     LeagueFormat,
@@ -225,6 +226,7 @@ async def league_detail(session: AsyncSession, league_id: uuid.UUID, user: User 
             and all(m.status in (MatchStatus.COMPLETED, MatchStatus.CANCELLED) for m in group_matches)
         ),
         knockout_started=knockout_started,
+        is_following=await follows_league(session, league.id, user),
     )
 
 
@@ -541,4 +543,5 @@ async def team_detail(session: AsyncSession, team_id: uuid.UUID, user: User | No
         players=players,
         form=team_form(team.id, ctx.matches),
         matches=[match_out(m, teams, fields) for m in matches],
+        is_following=await follows_team(session, team.id, user),
     )

@@ -14,6 +14,7 @@ from app.modules.auth.service import revoke_all_sessions
 from app.modules.bookings.models import Booking, BookingStatus
 from app.modules.companies.models import Company
 from app.modules.favorites.models import Favorite
+from app.modules.notifications.service import forget_user as forget_notifications
 from app.modules.reviews.models import Review
 from app.modules.reviews.service import recompute_rating
 from app.modules.users.models import User
@@ -77,6 +78,7 @@ async def delete_account(session: AsyncSession, user: User, password: str | None
         await consume_code(session, user, CodePurpose.ACCOUNT_DELETION, code)
 
     emails.security_notice(session, user, "account_deleted")
+    await forget_notifications(session, user.id)
     user.identities.clear()  # frees the Google/Facebook accounts to sign up again
     await invalidate_codes(session, user)
     await revoke_all_sessions(session, user.id)
