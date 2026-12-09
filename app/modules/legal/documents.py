@@ -213,6 +213,16 @@ _PRIVACY_EN = LegalDocument(
             ),
         ),
         Section(
+            "Personalised recommendations",
+            (
+                'The "Recommended" order in Explore is based on your own activity: the sports you book and follow, '
+                "venues you book, favourite, rate and open, and the days, times and prices you usually book. For "
+                "this we keep a count of the venue pages you open, deleted after 180 days. Your activity is used only "
+                "for your own list. You can turn personalisation off in your profile at any time; this also deletes "
+                "the venue pages counted so far, and you then see the same general order as everyone else.",
+            ),
+        ),
+        Section(
             "Why",
             (
                 "To provide the service and your bookings (contract), to keep accounts secure and prevent abuse "
@@ -264,6 +274,17 @@ _PRIVACY_EL = LegalDocument(
                 "αγαπημένα και δεδομένα πρωταθλημάτων. Κατά προσέγγιση τοποθεσία μόνο όταν χρησιμοποιείς το «Κοντά μου», "
                 "χωρίς να αποθηκεύεται.",
                 "Δεδομένα ασφαλείας: συνδεδεμένες συσκευές, ώρες σύνδεσης και όρια αιτημάτων ανά IP.",
+            ),
+        ),
+        Section(
+            "Εξατομικευμένες προτάσεις",
+            (
+                "Η σειρά «Προτεινόμενα» στην Εξερεύνηση βασίζεται στη δική σου δραστηριότητα: τα αθλήματα που "
+                "κλείνεις και ακολουθείς, τους χώρους που κλείνεις, βάζεις στα αγαπημένα, βαθμολογείς και ανοίγεις, "
+                "και τις μέρες, ώρες και τιμές που συνήθως επιλέγεις. Γι' αυτό κρατάμε πόσες φορές άνοιξες τη σελίδα "
+                "κάθε χώρου, για 180 ημέρες. Η δραστηριότητά σου χρησιμοποιείται μόνο για τη δική σου λίστα. Μπορείς "
+                "να απενεργοποιήσεις την εξατομίκευση από το προφίλ σου οποιαδήποτε στιγμή· τότε διαγράφονται και οι "
+                "προβολές που έχουν καταγραφεί και βλέπεις την ίδια γενική σειρά με όλους.",
             ),
         ),
         Section(

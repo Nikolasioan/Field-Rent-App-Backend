@@ -3,7 +3,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, CheckConstraint, Float, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import Boolean, CheckConstraint, Float, ForeignKey, Index, Integer, Numeric, String, Text
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -30,6 +30,7 @@ class Company(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("rating_count >= 0", name="rating_count_non_negative"),
         CheckConstraint("cancellation_hours >= 0 AND cancellation_hours <= 168", name="cancellation_hours_range"),
+        Index("ix_companies_coordinates", "latitude", "longitude"),  # "near me" bounding-box filter
     )
 
     owner_id: Mapped[uuid.UUID] = mapped_column(

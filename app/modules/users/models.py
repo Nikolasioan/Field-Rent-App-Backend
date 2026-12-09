@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import Boolean, DateTime, Integer, String
+from sqlalchemy import Boolean, DateTime, Integer, String, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -31,6 +31,8 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # Language of the emails we send ("en" or "el"), taken from the app's language at sign-in.
     locale: Mapped[str] = mapped_column(String(8), default="en", server_default="en")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Explore's "Recommended" order learns from the person's activity unless they turn it off.
+    personalization_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     # Bumped on password change / logout-everywhere / deletion: invalidates every issued access token.
     token_version: Mapped[int] = mapped_column(Integer, default=0)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

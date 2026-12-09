@@ -9,6 +9,7 @@ from app.core.schemas import LongText, Phone, RequestModel, ResponseModel
 from app.modules.companies.models import Amenity
 from app.modules.fields.models import Sport
 from app.modules.fields.schemas import FieldOut
+from app.modules.recommendations.schemas import RecommendationOut
 
 CompanyName = Annotated[str, StringConstraints(min_length=2, max_length=120)]
 Address = Annotated[str, StringConstraints(min_length=3, max_length=200)]
@@ -106,6 +107,8 @@ class CompanySummaryOut(ResponseModel):
     longitude: float | None
     distance_km: float | None = None
     is_favorite: bool = False
+    # Only in the "Recommended" order: why this venue is suggested to this person.
+    recommendation: RecommendationOut | None = None
 
 
 class CompanyContactOut(ResponseModel):
