@@ -1,0 +1,185 @@
+"""Last check before a notification is worded and sent: is it still true?
+
+A notification can wait (quiet hours, a batch window, a throttle) while the world moves on: a
+booking is cancelled, a result is corrected, a review is deleted, a match is moved. Right before
+delivery each type re-reads what it is about and either refreshes its details or is dropped, so a
+push never announces something that is no longer the case.
+"""
+
+import uuid
+from collections.abc import Awaitable, Callable
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.notifications.catalog import NotificationType as T
+from app.modules.notifications.models import Notification
+
+Data = dict[str, Any]
+Check = Callable[[AsyncSession, Notification], Awaitable[Data | None]]
+
+
+def _id(value: Any) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(str(value)) if value else None
+    except ValueError:
+        return None
+
+
+def _same_time(iso: str | None, at: datetime | None) -> bool:
+    if iso is None or at is None:
+        return iso is None and at is None
+    return datetime.fromisoformat(iso) == at
+
+
+async def _booking_still_on(session: AsyncSession, n: Notification) -> Data | None:
+    """Confirmations and reminders: only for a booking that is still confirmed, at that time."""
+    from app.modules.bookings.models import Booking, BookingStatus
+
+    booking_id = _id(n.data.get("booking_id"))
+    booking = await session.get(Booking, booking_id) if booking_id else None
+    if booking is None or booking.status != BookingStatus.CONFIRMED:
+        return None
+    if not _same_time(n.data.get("start"), booking.start_at):
+        return None
+    return n.data
+
+
+async def _venue_bookings(session: AsyncSession, n: Notification) -> Data | None:
+    """New bookings for a venue: drop the ones cancelled in the meantime."""
+    from app.modules.bookings.models import Booking, BookingStatus
+
+    items = n.data.get("items") or [n.data]
+    ids = [i for i in (_id(item.get("booking_id")) for item in items) if i is not None]
+    confirmed = select(Booking.id).where(Booking.id.in_(ids), Booking.status == BookingStatus.CONFIRMED)
+    live = {str(b) for b in (await session.scalars(confirmed)).all()}
+    kept = [item for item in items if item.get("booking_id") in live]
+    if not kept:
+        return None
+    return {**n.data, "items": kept} if "items" in n.data else n.data
+
+
+async def _review_prompt(session: AsyncSession, n: Notification) -> Data | None:
+    """No "how was your game?" once the person has reviewed the venue (maybe from the booking page)."""
+    from app.modules.reviews.models import Review
+
+    reviewed = await session.scalar(
+        select(Review.id).where(Review.user_id == n.user_id, Review.company_id == _id(n.data.get("company_id")))
+    )
+    return None if reviewed is not None else n.data
+
+
+async def _review_reply(session: AsyncSession, n: Notification) -> Data | None:
+    """The reply as it reads now; nothing if it was removed."""
+    from app.modules.notifications.events import excerpt
+    from app.modules.reviews.models import Review
+
+    review = await session.scalar(
+        select(Review).where(Review.user_id == n.user_id, Review.company_id == _id(n.data.get("company_id")))
+    )
+    if review is None or not review.owner_reply:
+        return None
+    return {**n.data, "excerpt": excerpt(review.owner_reply)}
+
+
+async def _venue_reviews(session: AsyncSession, n: Notification) -> Data | None:
+    """Reviews as they read now (an author may edit within minutes); deleted ones are left out."""
+    from app.modules.notifications.events import excerpt
+    from app.modules.reviews.models import Review
+
+    items = n.data.get("items") or []
+    ids = [i for i in (_id(item.get("review_id")) for item in items) if i is not None]
+    reviews = {str(r.id): r for r in (await session.scalars(select(Review).where(Review.id.in_(ids)))).all()}
+    kept = [
+        {**item, "rating": reviews[item["review_id"]].rating, "excerpt": excerpt(reviews[item["review_id"]].comment)}
+        for item in items
+        if item.get("review_id") in reviews
+    ]
+    if not kept:
+        return None if items else n.data  # rows from before reviews were batched have no items
+    return {**n.data, "items": kept}
+
+
+async def _match_reminder(session: AsyncSession, n: Notification) -> Data | None:
+    from app.modules.leagues.models import Match, MatchStatus
+
+    match_id = _id(n.data.get("match_id"))
+    match = await session.get(Match, match_id) if match_id else None
+    if match is None or match.status != MatchStatus.SCHEDULED:
+        return None
+    if not _same_time(n.data.get("kickoff"), match.scheduled_at):
+        return None
+    return {**n.data, "location": match.location}
+
+
+async def _match_changes(session: AsyncSession, n: Notification) -> Data | None:
+    """Each changed match as it stands now; matches played or deleted since are left out."""
+    from app.modules.leagues.models import Match, MatchStatus
+
+    items = n.data.get("items") or []
+    ids = [i for i in (_id(item.get("match_id")) for item in items) if i is not None]
+    matches = {str(m.id): m for m in (await session.scalars(select(Match).where(Match.id.in_(ids)))).all()}
+    kept = []
+    for item in items:
+        match = matches.get(item.get("match_id", ""))
+        if match is None or match.status == MatchStatus.COMPLETED:
+            continue
+        kept.append(
+            {
+                **item,
+                "kickoff": match.scheduled_at.isoformat() if match.scheduled_at else None,
+                "status": match.status.value,
+                "location": match.location,
+            }
+        )
+    return {**n.data, "items": kept} if kept else None
+
+
+async def _match_results(session: AsyncSession, n: Notification) -> Data | None:
+    """The score as it stands now; results cleared since are left out."""
+    from app.modules.leagues.models import Match, MatchStatus
+
+    items = n.data.get("items") or []
+    ids = [i for i in (_id(item.get("match_id")) for item in items) if i is not None]
+    matches = {str(m.id): m for m in (await session.scalars(select(Match).where(Match.id.in_(ids)))).all()}
+    kept = []
+    for item in items:
+        match = matches.get(item.get("match_id", ""))
+        if match is None or match.status != MatchStatus.COMPLETED or match.home_score is None:
+            continue
+        kept.append({**item, "home_score": match.home_score, "away_score": match.away_score})
+    return {**n.data, "items": kept} if kept else None
+
+
+async def _league_exists(session: AsyncSession, n: Notification) -> Data | None:
+    from app.modules.leagues.models import League
+
+    league_id = _id(n.data.get("league_id"))
+    return n.data if league_id and await session.get(League, league_id) is not None else None
+
+
+_CHECKS: dict[T, Check] = {
+    T.BOOKING_CONFIRMED: _booking_still_on,
+    T.BOOKING_REMINDER_DAY: _booking_still_on,
+    T.BOOKING_REMINDER_SOON: _booking_still_on,
+    T.VENUE_NEW_BOOKING: _venue_bookings,
+    T.REVIEW_PROMPT: _review_prompt,
+    T.REVIEW_REPLY: _review_reply,
+    T.VENUE_NEW_REVIEW: _venue_reviews,
+    T.LEAGUE_FIXTURES: _league_exists,
+    T.MATCH_CHANGED: _match_changes,
+    T.MATCH_REMINDER: _match_reminder,
+    T.MATCH_RESULTS: _match_results,
+}
+
+
+async def refresh(session: AsyncSession, n: Notification) -> Data | None:
+    """Up-to-date data for the notification, or None if it should not be sent any more.
+
+    Cancellations, payouts and security alerts describe a moment that already happened: they are
+    always true and pass through unchanged.
+    """
+    check = _CHECKS.get(T(n.type))
+    return await check(session, n) if check is not None else n.data

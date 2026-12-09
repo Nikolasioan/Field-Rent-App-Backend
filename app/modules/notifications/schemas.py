@@ -53,6 +53,8 @@ class NotificationOut(ResponseModel):
     link: str | None
     created_at: datetime
     read: bool
+    # Same tag as the push, so the app can clear the phone notification once it was read in the app.
+    tag: str
 
 
 class UnreadCountOut(ResponseModel):

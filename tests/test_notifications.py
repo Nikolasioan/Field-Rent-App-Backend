@@ -2,6 +2,7 @@
 batching, reminders, the inbox and settings."""
 
 import secrets
+import uuid
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
@@ -12,13 +13,20 @@ from sqlalchemy import select, update
 from app.core.after_commit import wait_for_after_commit_tasks
 from app.core.config import get_settings
 from app.core.database import SessionFactory
-from app.modules.bookings.models import Booking
+from app.modules.bookings.models import Booking, BookingStatus
 from app.modules.notifications.catalog import SPECS, NotificationType
 from app.modules.notifications.dispatcher import dispatch_due
+from app.modules.notifications.events import booking_data
 from app.modules.notifications.messages import render
 from app.modules.notifications.models import DeliveryStatus, Notification, PushDevice
 from app.modules.notifications.policy import QuietHours, next_delivery_time, zone
-from app.modules.notifications.scheduler import queue_booking_reminders, queue_match_reminders, queue_review_prompts
+from app.modules.notifications.scheduler import (
+    evening_before,
+    queue_booking_reminders,
+    queue_match_reminders,
+    queue_review_prompts,
+)
+from app.modules.notifications.service import notify
 from tests.conftest import API, local_dt, next_weekday_date, pushes, register, setup_venue
 from tests.test_leagues import make_league, schedule
 
@@ -60,6 +68,16 @@ async def delivered() -> list[dict[str, str]]:
 
 def sent_to(token: str) -> list[dict[str, str]]:
     return [m.data for m in pushes().sent if m.token == token]
+
+
+async def release_pending() -> None:
+    """Fast-forward: everything waiting (batch or throttle window) is due now."""
+    async with SessionFactory() as session, session.begin():
+        await session.execute(
+            update(Notification)
+            .where(Notification.status == DeliveryStatus.PENDING)
+            .values(deliver_after=datetime.now(UTC))
+        )
 
 
 async def book(client: AsyncClient, venue: dict[str, Any], player: dict[str, Any], hour: int = 20) -> dict[str, Any]:
@@ -169,6 +187,20 @@ def test_every_type_renders_in_both_languages() -> None:
         "Cup: 2 new results"
     )
     assert "Αύριο" in render(NotificationType.BOOKING_CONFIRMED, booking, "el", now).body
+    # Collected and corrected variants.
+    many = {"company_id": "c", "venue": "Arena", "tz": "Europe/Athens", "items": [booking, booking, booking, booking]}
+    assert render(NotificationType.VENUE_NEW_BOOKING, many, "en", now).body.endswith("and 1 more")
+    assert render(NotificationType.VENUE_BOOKING_CANCELLED, many, "el", now).title == "4 ακυρώσεις · Arena"
+    reviews = {
+        "company_id": "c",
+        "venue": "Arena",
+        "items": [{"rating": 5, "author": "A"}, {"rating": 4, "author": "B"}],
+    }
+    assert "4.5" in render(NotificationType.VENUE_NEW_REVIEW, reviews, "en", now).body
+    fixed = {"league_id": "l", "league": "Cup", "items": [{**item, "corrected": True}]}
+    assert render(NotificationType.MATCH_RESULTS, fixed, "en", now).title == "Result corrected: Lions 2–1 Tigers"
+    updated = {"league_id": "l", "league": "Cup", "items": [], "updated": True}
+    assert render(NotificationType.LEAGUE_FIXTURES, updated, "el", now).title == "Cup: το πρόγραμμα άλλαξε"
 
 
 # --- Devices --------------------------------------------------------------------------------------
@@ -244,6 +276,38 @@ async def test_booking_notifies_player_and_venue_and_cancellation_notifies_the_o
     assert len(sent_to(player_token)) == 1  # the player cancelled: no push about their own action
 
 
+async def test_a_busy_evening_is_one_push_then_a_summary(client: AsyncClient) -> None:
+    venue = await setup_venue(client)
+    owner_token = await add_device(client, venue["owner"])
+    for hour in (10, 12, 14):
+        await book(client, venue, await register(client), hour)
+    await delivered()
+    (first,) = sent_to(owner_token)  # the first one at once, the rest collected
+    assert first["title"] == "New booking · Pitch 1"
+
+    await release_pending()  # the 10-minute window ends
+    await delivered()
+    first, summary = sent_to(owner_token)
+    assert summary["title"] == "2 new bookings · Arena Sports" and "Pitch 1" in summary["body"]
+    assert summary["link"] == "sportspot://owner/bookings"
+    inbox = (await client.get(f"{API}/me/notifications", headers=venue["h"])).json()
+    assert len(inbox["items"]) == 2
+
+
+async def test_booking_cancelled_before_the_venue_heard_of_it_is_never_mentioned(client: AsyncClient) -> None:
+    venue = await setup_venue(client)
+    owner_token = await add_device(client, venue["owner"])
+    first_player, second_player = await register(client), await register(client)
+    await book(client, venue, first_player, 10)
+    await delivered()
+    second = await book(client, venue, second_player, 12)  # collected in the throttle window
+    resp = await client.post(f"{API}/bookings/{second['id']}/cancel", headers=second_player["headers"], json={})
+    assert resp.status_code == 200, resp.text
+    await release_pending()
+    await delivered()
+    assert [m["type"] for m in sent_to(owner_token)] == ["venue_new_booking"]  # no "new" + "cancelled" noise
+
+
 async def test_venue_cancellation_is_critical_and_explains_why(client: AsyncClient) -> None:
     venue = await setup_venue(client)
     player = await register(client)
@@ -297,13 +361,21 @@ async def test_disabled_category_goes_to_the_inbox_only(client: AsyncClient) -> 
 async def test_hourly_cap(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(get_settings(), "push_hourly_cap", 2)
     venue = await setup_venue(client)
-    token = await add_device(client, venue["owner"])
+    player = await register(client)
+    token = await add_device(client, player)
     for hour in (10, 12, 14):
-        await book(client, venue, await register(client), hour)
+        await book(client, venue, player, hour)
     await delivered()
     assert len(sent_to(token)) == 2
-    unread = (await client.get(f"{API}/me/notifications/unread-count", headers=venue["h"])).json()
+    unread = (await client.get(f"{API}/me/notifications/unread-count", headers=player["headers"])).json()
     assert unread == {"unread": 3}  # the third one is in the inbox
+
+
+def test_day_before_reminder_goes_out_the_evening_before() -> None:
+    game = datetime(2027, 3, 11, 9, 30, tzinfo=ATHENS)
+    assert evening_before(game, ATHENS) == datetime(2027, 3, 10, 19, 0, tzinfo=ATHENS)
+    late = datetime(2027, 3, 11, 23, 30, tzinfo=ATHENS)
+    assert evening_before(late, ATHENS) == datetime(2027, 3, 10, 19, 0, tzinfo=ATHENS)
 
 
 async def test_reminders_are_sent_once_and_withdrawn_on_cancellation(client: AsyncClient) -> None:
@@ -311,19 +383,27 @@ async def test_reminders_are_sent_once_and_withdrawn_on_cancellation(client: Asy
     player = await register(client)
     token = await add_device(client, player)
     soon = await book(client, venue, player)
-    tomorrow = await book(client, venue, player, hour=22)
+    tonight = await book(client, venue, player, hour=22)
+    last_minute = await book(client, venue, player, hour=12)
     now = datetime.now(UTC)
     async with SessionFactory() as session, session.begin():
-        # Both booked days ago; one starts in 90 minutes, the other in 23 hours.
-        for bid, start in ((soon["id"], now + timedelta(minutes=90)), (tomorrow["id"], now + timedelta(hours=23))):
+        # Booked days ago: one starts in 90 minutes, one tonight (its evening-before moment has
+        # passed). The third was booked just now for tonight: no "day before" reminder for it.
+        for bid, start, created in (
+            (soon["id"], now + timedelta(minutes=90), now - timedelta(days=3)),
+            (tonight["id"], now + timedelta(hours=9), now - timedelta(days=3)),
+            (last_minute["id"], now + timedelta(hours=10), now),
+        ):
             await session.execute(
                 update(Booking)
                 .where(Booking.id == bid)
-                .values(created_at=now - timedelta(days=3), start_at=start, end_at=start + timedelta(hours=1))
+                .values(created_at=created, start_at=start, end_at=start + timedelta(hours=1))
             )
     await queue_booking_reminders()
     await queue_booking_reminders()  # several workers or runs: still once
     async with SessionFactory() as session, session.begin():
+        day = (await session.scalars(select(Notification).where(Notification.type == "booking_reminder_day"))).all()
+        assert [n.data["booking_id"] for n in day] == [tonight["id"]]
         # Hold the day-before reminder (as quiet hours would) so the cancellation can withdraw it.
         await session.execute(
             update(Notification)
@@ -336,12 +416,29 @@ async def test_reminders_are_sent_once_and_withdrawn_on_cancellation(client: Asy
     assert reminders[0]["link"].endswith(soon["id"])
 
     resp = await client.post(
-        f"{API}/owner/bookings/{tomorrow['id']}/cancel", headers=venue["h"], json={"reason": "Closed for a tournament"}
+        f"{API}/owner/bookings/{tonight['id']}/cancel", headers=venue["h"], json={"reason": "Closed for a tournament"}
     )
     assert resp.status_code == 200, resp.text
     async with SessionFactory() as session:
         status = await session.scalar(select(Notification.status).where(Notification.type == "booking_reminder_day"))
         assert status is DeliveryStatus.CANCELLED
+
+
+async def test_reminder_for_a_booking_cancelled_meanwhile_is_never_sent(client: AsyncClient) -> None:
+    """Even if a cancellation slipped past the withdrawal, the last check before sending catches it."""
+    venue = await setup_venue(client)
+    player = await register(client)
+    token = await add_device(client, player)
+    booking = await book(client, venue, player)
+    await delivered()
+    async with SessionFactory() as session, session.begin():
+        b = await session.get(Booking, uuid.UUID(booking["id"]))
+        assert b is not None
+        await session.refresh(b, ["field", "company"])
+        await notify(session, b.user_id, NotificationType.BOOKING_REMINDER_SOON, booking_data(b))  # type: ignore[arg-type]
+        b.status = BookingStatus.CANCELLED  # e.g. a direct database fix by support
+    await delivered()
+    assert [m["type"] for m in sent_to(token)] == ["booking_confirmed"]
 
 
 async def test_review_prompt_after_the_game_once_per_venue(client: AsyncClient) -> None:
@@ -398,6 +495,16 @@ async def test_follow_league_results_are_batched(client: AsyncClient) -> None:
     results = next(m for m in sent_to(token) if m["type"] == "match_results")
     assert results["title"] == "Sunday League: 2 new results"  # the cleared one was withdrawn
     assert results["link"] == f"sportspot://leagues/{league['id']}"
+
+    # The organizer fixes a score after followers saw it: they hear about the correction.
+    resp = await client.post(
+        f"{API}/league-matches/{matches[0]['id']}/walkover", headers=org["headers"], json={"winner": "away"}
+    )
+    assert resp.status_code == 200, resp.text
+    await release_pending()
+    await delivered()
+    correction = sent_to(token)[-1]
+    assert correction["type"] == "match_results" and correction["title"].startswith("Result corrected: ")
 
     resp = await client.delete(f"{API}/leagues/{league['id']}/follow", headers=fan["headers"])
     assert resp.status_code == 204

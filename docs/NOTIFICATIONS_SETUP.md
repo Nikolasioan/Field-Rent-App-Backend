@@ -101,18 +101,30 @@ The default quota is 10,000 token decodes per day. If the app grows past that, r
 
 ## How notifications behave
 
-- **Right moment:** booking confirmations and cancellations go out at once. Reminders arrive the
-  day before and two hours before a game (only when the booking was made earlier than that). The
-  review prompt comes an hour after the game, at most once per venue a month, and never if you
-  already reviewed it. Followers get a match-day reminder three hours before kick-off.
+- **Right moment:** booking confirmations and cancellations go out at once. The day-before
+  reminder arrives at 19:00 the evening before, in the player's time zone (not for bookings made
+  that same evening), and a second one two hours before the game. The review prompt comes an hour
+  after the game, at most once per venue a month, and never if you already reviewed it. Followers
+  get a match-day reminder three hours before kick-off.
 - **Quiet hours** (default 23:00 to 08:00 in the person's own timezone, adjustable): notifications
-  wait until morning, except security alerts and your own just-made booking. Low-priority messages
-  (review prompts, replies, fixture lists) only go out between 09:00 and 21:00.
-- **Not too many:** at most 6 pushes an hour and 3 low-priority ones a day per person. Anything
-  over the cap still lands in the inbox, just without a push. Bursts are merged: several results
-  in one league within 5 minutes become a single "Results are in" notification.
-- **Never stale:** a reminder for a cancelled booking is withdrawn, and a notification that is no
-  longer useful (a reminder after the game started) is dropped.
+  wait until morning, except security alerts, cancellations and your own just-made booking.
+  Low-priority messages (review prompts, replies, fixture lists, venue reviews) only go out between
+  09:00 and 21:00.
+- **No streams of pushes:** a venue's first new booking is pushed at once; more in the next 10
+  minutes are collected into one "3 new bookings" notification (the same for cancellations, and
+  for reviews within an hour). League results and match changes entered in a row are merged into
+  one ("Cup: 3 new results"). Bookings that arrive overnight become one notification in the
+  morning. On top of that, at most 6 pushes an hour and 3 low-priority ones a day per person;
+  anything over the cap still lands in the inbox, just without a push.
+- **Never wrong:** right before sending, every notification re-checks what it is about. A reminder
+  for a cancelled or moved booking, a result that was cleared, a deleted review or a review prompt
+  for a venue you already reviewed is dropped; scores, match times and review texts are refreshed
+  to what they are now. A booking cancelled before the venue was told about it is never mentioned
+  at all (no "new booking" followed by "booking cancelled"). A score fixed after followers saw it
+  is announced as "Result corrected", and fixtures drawn again as "Fixtures updated".
+- **Tidy on the phone:** a later notification about the same booking replaces the earlier one,
+  several of one kind are grouped under a summary, and a notification read in the app's inbox
+  disappears from the phone's notification shade.
 - **Per-category settings** in *Profile > Notifications*, matching the Android notification
   channels. Security alerts can't be turned off. Text is in the person's language (Greek or
   English), and tapping opens the right screen.

@@ -65,6 +65,9 @@ class Spec:
     ignores_quiet_hours: bool = False
     # Wait this long before sending, so quick follow-up edits are merged into one notification.
     batch_seconds: int = 0
+    # The first one goes out at once; more of the same kind within this window are collected and
+    # sent together when it ends ("3 new bookings"), so a busy evening is not a stream of pushes.
+    throttle_seconds: int = 0
 
 
 SPECS: dict[NotificationType, Spec] = {
@@ -74,10 +77,10 @@ SPECS: dict[NotificationType, Spec] = {
     NotificationType.BOOKING_REMINDER_SOON: Spec(Category.REMINDERS, Urgency.HIGH),
     NotificationType.REVIEW_PROMPT: Spec(Category.REVIEWS, Urgency.LOW),
     NotificationType.REVIEW_REPLY: Spec(Category.REVIEWS, Urgency.LOW),
-    NotificationType.VENUE_NEW_BOOKING: Spec(Category.VENUE_BOOKINGS, Urgency.HIGH),
-    NotificationType.VENUE_BOOKING_CANCELLED: Spec(Category.VENUE_BOOKINGS, Urgency.HIGH),
+    NotificationType.VENUE_NEW_BOOKING: Spec(Category.VENUE_BOOKINGS, Urgency.HIGH, throttle_seconds=10 * 60),
+    NotificationType.VENUE_BOOKING_CANCELLED: Spec(Category.VENUE_BOOKINGS, Urgency.HIGH, throttle_seconds=10 * 60),
     NotificationType.VENUE_PAYOUTS_READY: Spec(Category.VENUE_BOOKINGS, Urgency.HIGH),
-    NotificationType.VENUE_NEW_REVIEW: Spec(Category.VENUE_REVIEWS, Urgency.LOW),
+    NotificationType.VENUE_NEW_REVIEW: Spec(Category.VENUE_REVIEWS, Urgency.LOW, throttle_seconds=60 * 60),
     # Organizers often regenerate fixtures or fix a typo right after: wait before telling followers.
     NotificationType.LEAGUE_FIXTURES: Spec(Category.LEAGUES, Urgency.LOW, batch_seconds=15 * 60),
     NotificationType.MATCH_CHANGED: Spec(Category.LEAGUES, Urgency.HIGH, batch_seconds=5 * 60),
