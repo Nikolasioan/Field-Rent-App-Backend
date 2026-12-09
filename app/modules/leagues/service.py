@@ -536,6 +536,7 @@ async def team_detail(session: AsyncSession, team_id: uuid.UUID, user: User | No
         league_id=league.id,
         league_name=league.name,
         sport=league.sport,
+        timezone=league.timezone,
         is_organizer=organizer,
         players=players,
         form=team_form(team.id, ctx.matches),

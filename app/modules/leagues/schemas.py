@@ -176,6 +176,7 @@ class TeamDetailOut(TeamOut):
     league_id: uuid.UUID
     league_name: str
     sport: Sport
+    timezone: str
     is_organizer: bool
     players: list[PlayerOut]
     form: list[str]  # last five results, oldest first: W, D or L
@@ -306,6 +307,7 @@ class LineupPlayer(ResponseModel):
 class MatchDetailOut(MatchOut):
     league_name: str
     sport: Sport
+    timezone: str
     is_organizer: bool
     events: list[EventOut]
     player_stats: list[PlayerStatOut]

@@ -72,7 +72,7 @@ class BasketballRules(SportRules):
             home_score=home,
             away_score=away,
             winner=Side.HOME if home > away else Side.AWAY,
-            detail={"periods": [list(p) for p in periods]},
+            detail={"periods": [list(p) for p in periods], "regulation_periods": regulation},
             stats=stats,
         )
 

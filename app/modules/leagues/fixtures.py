@@ -128,6 +128,7 @@ async def match_detail(session: AsyncSession, match_id: uuid.UUID, user: User | 
         **base.model_dump(),
         league_name=league.name,
         sport=league.sport,
+        timezone=league.timezone,
         is_organizer=organizer,
         events=[
             EventOut(
