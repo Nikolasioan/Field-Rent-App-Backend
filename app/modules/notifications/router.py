@@ -65,7 +65,13 @@ async def inbox(user: CurrentUser, session: SessionDep, paging: Pagination) -> P
 
 @router.get("/notifications/unread-count", response_model=UnreadCountOut)
 async def unread_count(user: CurrentUser, session: SessionDep) -> UnreadCountOut:
-    return UnreadCountOut(unread=await service.unread_count(session, user))
+    unread, unseen = await service.unread_count(session, user)
+    return UnreadCountOut(unread=unread, unseen=unseen)
+
+
+@router.post("/notifications/seen", status_code=status.HTTP_204_NO_CONTENT)
+async def mark_seen(user: CurrentUser, session: SessionDep) -> None:
+    await service.mark_seen(session, user)
 
 
 @router.post("/notifications/read-all", status_code=status.HTTP_204_NO_CONTENT)

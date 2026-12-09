@@ -59,3 +59,4 @@ class NotificationOut(ResponseModel):
 
 class UnreadCountOut(ResponseModel):
     unread: int
+    unseen: int  # arrived since the inbox was last opened: what the bell badge shows

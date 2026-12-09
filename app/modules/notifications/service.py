@@ -371,8 +371,23 @@ async def inbox(session: AsyncSession, user: User, paging: PageParams) -> Page[N
     return Page(items=[_out(n) for n in rows], total=total, page=paging.page, page_size=paging.page_size)
 
 
-async def unread_count(session: AsyncSession, user: User) -> int:
-    return await session.scalar(select(func.count()).where(_visible(user), Notification.read_at.is_(None))) or 0
+async def unread_count(session: AsyncSession, user: User) -> tuple[int, int]:
+    """(unread, unseen): unseen ones arrived since the inbox was last opened, for the bell badge."""
+    seen_at = await session.scalar(
+        select(NotificationSettings.inbox_seen_at).where(NotificationSettings.user_id == user.id)
+    )
+    unread = _visible(user) & Notification.read_at.is_(None)
+    unseen = unread if seen_at is None else unread & (Notification.delivered_at > seen_at)
+    counts = (
+        await session.execute(select(func.count().filter(unread), func.count().filter(unseen)).where(_visible(user)))
+    ).one()
+    return int(counts[0]), int(counts[1])
+
+
+async def mark_seen(session: AsyncSession, user: User) -> None:
+    """The person opened the inbox: clear the bell badge (entries stay unread until opened)."""
+    row = await _settings_row(session, user.id, create=True)
+    row.inbox_seen_at = utcnow()
 
 
 async def mark_read(session: AsyncSession, user: User, notification_id: uuid.UUID) -> None:
