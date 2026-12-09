@@ -110,6 +110,8 @@ class RateLimit:
         await self.check(request, self.key_func(request) if self.key_func else None)
 
     async def check(self, request: Request, extra_key: str | None = None) -> None:
+        if not get_settings().rate_limits_enabled:
+            return
         keys = [f"{self.scope}:ip:{client_ip(request)}"]
         if extra_key:
             keys.append(f"{self.scope}:k:{extra_key}")

@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://sportspot:sportspot@localhost:5432/sportspot"
     database_pool_size: int = 10
     redis_url: str | None = "redis://localhost:6379/0"
+    # Abuse limits on login, codes, bookings and reviews. Only end-to-end test runs, which sign in
+    # many times a minute from one address, turn them off; production refuses to start without them.
+    rate_limits_enabled: bool = True
 
     # --- Auth --------------------------------------------------------------------------------
     jwt_secret: SecretStr = SecretStr("dev-only-insecure-secret-change-me-please-0123456789")
@@ -100,6 +103,8 @@ class Settings(BaseSettings):
                 raise ValueError("ALLOWED_HOSTS must be restricted in production")
             if not self.redis_url:
                 raise ValueError("REDIS_URL is required in production (rate limiting)")
+            if not self.rate_limits_enabled:
+                raise ValueError("RATE_LIMITS_ENABLED can't be turned off in production")
             if self.email_provider in ("console", "memory") or (not self.email_provider and not self.smtp_host):
                 raise ValueError("A real email provider (SMTP_HOST) is required in production")
         return self

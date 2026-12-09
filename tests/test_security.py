@@ -36,3 +36,22 @@ async def test_owner_endpoints_require_owner_role(client: AsyncClient):
 
 async def test_pagination_is_bounded(client: AsyncClient):
     assert (await client.get(f"{API}/companies", params={"page_size": 1000})).status_code == 422
+
+
+def test_production_refuses_to_run_without_rate_limits() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    production = {
+        "environment": "production",
+        "jwt_secret": "x" * 48,
+        "allowed_hosts": ["api.example.com"],
+        "email_provider": "smtp",
+        "smtp_host": "smtp.example.com",
+        "redis_url": "redis://redis:6379/0",
+    }
+    Settings(_env_file=None, **production)  # a valid production configuration
+    with pytest.raises(ValidationError, match="RATE_LIMITS_ENABLED"):
+        Settings(_env_file=None, **production, rate_limits_enabled=False)
