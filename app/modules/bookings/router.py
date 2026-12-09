@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Query, status
 
-from app.api.deps import CurrentOwner, CurrentUser, Pagination, SessionDep
+from app.api.deps import CurrentOwner, CurrentUser, Pagination, SessionDep, VerifiedUser
 from app.core.rate_limit import RateLimit
 from app.core.schemas import Page
 from app.modules.bookings import service
@@ -41,7 +41,7 @@ IdempotencyKey = Annotated[
     dependencies=[Depends(RateLimit("booking_create", limit=20, window_seconds=3600))],
 )
 async def create_booking(
-    data: BookingCreate, user: CurrentUser, session: SessionDep, idempotency_key: IdempotencyKey = None
+    data: BookingCreate, user: VerifiedUser, session: SessionDep, idempotency_key: IdempotencyKey = None
 ) -> BookingCreatedOut:
     return await service.create_booking(session, user, data, idempotency_key)
 

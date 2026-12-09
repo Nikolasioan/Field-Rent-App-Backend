@@ -2,10 +2,11 @@ from datetime import datetime
 from enum import StrEnum
 
 from sqlalchemy import Boolean, DateTime, Integer, String
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 from app.db.types import pg_enum
+from app.modules.auth.models import SocialIdentity
 
 
 class UserRole(StrEnum):
@@ -14,20 +15,47 @@ class UserRole(StrEnum):
     ADMIN = "admin"
 
 
+SUPPORTED_LOCALES = ("en", "el")
+
+
 class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "users"
 
     email: Mapped[str] = mapped_column(String(254), unique=True, index=True)  # always lowercase
-    password_hash: Mapped[str] = mapped_column(String(255))
+    # None for accounts that only sign in with Google or Facebook (until they set a password).
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     full_name: Mapped[str] = mapped_column(String(100))
     phone: Mapped[str | None] = mapped_column(String(32))
     role: Mapped[UserRole] = mapped_column(pg_enum(UserRole, "user_role"), default=UserRole.PLAYER)
+    # Language of the emails we send ("en" or "el"), taken from the app's language at sign-in.
+    locale: Mapped[str] = mapped_column(String(8), default="en", server_default="en")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     # Bumped on password change / logout-everywhere / deletion: invalidates every issued access token.
     token_version: Mapped[int] = mapped_column(Integer, default=0)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the account accepted the Terms of Service / Privacy Policy, and which version.
+    terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    terms_version: Mapped[str | None] = mapped_column(String(32))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    # Always loaded with the user: small, and needed to describe the account's sign-in methods.
+    identities: Mapped[list[SocialIdentity]] = relationship(
+        lazy="selectin", cascade="all, delete-orphan", passive_deletes=True, order_by=SocialIdentity.created_at
+    )
 
     @property
     def is_owner(self) -> bool:
         return self.role in (UserRole.OWNER, UserRole.ADMIN)
+
+    @property
+    def email_verified(self) -> bool:
+        return self.email_verified_at is not None
+
+    @property
+    def has_password(self) -> bool:
+        return self.password_hash is not None
+
+    @property
+    def providers(self) -> list[str]:
+        return [identity.provider.value for identity in self.identities]

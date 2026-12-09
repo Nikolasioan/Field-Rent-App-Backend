@@ -18,7 +18,7 @@ async def test_register_login_me(client: AsyncClient):
 
 
 async def test_cannot_register_admin_or_send_unknown_fields(client: AsyncClient):
-    base = {"email": "x@example.com", "password": "Secret123", "full_name": "X"}
+    base = {"email": "x@example.com", "password": "Secret123", "full_name": "X", "accept_terms": True}
     assert (await client.post(f"{API}/auth/register", json={**base, "account_type": "admin"})).status_code == 422
     resp = await client.post(f"{API}/auth/register", json={**base, "role": "admin"})
     assert resp.status_code == 422  # extra fields are rejected, no mass assignment
@@ -26,12 +26,14 @@ async def test_cannot_register_admin_or_send_unknown_fields(client: AsyncClient)
 
 async def test_weak_password_and_duplicate_email(client: AsyncClient):
     resp = await client.post(
-        f"{API}/auth/register", json={"email": "a@example.com", "password": "password", "full_name": "A"}
+        f"{API}/auth/register",
+        json={"email": "a@example.com", "password": "password", "full_name": "A", "accept_terms": True},
     )
     assert resp.status_code == 422
     await register(client, email="dup@example.com")
     resp = await client.post(
-        f"{API}/auth/register", json={"email": "dup@example.com", "password": "Secret123", "full_name": "A"}
+        f"{API}/auth/register",
+        json={"email": "dup@example.com", "password": "Secret123", "full_name": "A", "accept_terms": True},
     )
     assert resp.status_code == 409
 
@@ -71,8 +73,12 @@ async def test_password_change_invalidates_existing_tokens(client: AsyncClient):
         headers=user["headers"],
         json={"current_password": "Secret123", "new_password": "NewSecret456"},
     )
-    assert resp.status_code == 204
+    assert resp.status_code == 200
     assert (await client.get(f"{API}/me", headers=user["headers"])).status_code == 401
+    # This device gets a fresh session; the old refresh token is dead.
+    fresh = {"Authorization": f"Bearer {resp.json()['access_token']}"}
+    assert (await client.get(f"{API}/me", headers=fresh)).status_code == 200
+    assert (await client.post(f"{API}/auth/refresh", json={"refresh_token": user["refresh_token"]})).status_code == 401
 
 
 async def test_forged_tokens_are_rejected(client: AsyncClient):
@@ -90,7 +96,7 @@ async def test_forged_tokens_are_rejected(client: AsyncClient):
 
 async def test_password_reset_flow(client: AsyncClient):
     await register(client, email="reset@example.com")
-    with patch("app.modules.auth.service.generate_numeric_code", return_value="123456"):
+    with patch("app.modules.auth.codes.generate_numeric_code", return_value="123456"):
         resp = await client.post(f"{API}/auth/password/forgot", json={"email": "reset@example.com"})
     assert resp.status_code == 202
     # Unknown emails get the same answer
@@ -100,7 +106,8 @@ async def test_password_reset_flow(client: AsyncClient):
     bad = {"email": "reset@example.com", "code": "000000", "new_password": "Another123"}
     assert (await client.post(f"{API}/auth/password/reset", json=bad)).status_code == 422
     good = {**bad, "code": "123456"}
-    assert (await client.post(f"{API}/auth/password/reset", json=good)).status_code == 204
+    resp = await client.post(f"{API}/auth/password/reset", json=good)
+    assert resp.status_code == 200 and resp.json()["user"]["email"] == "reset@example.com"
     assert (await client.post(f"{API}/auth/password/reset", json=good)).status_code == 422  # single use
     resp = await client.post(f"{API}/auth/login", json={"email": "reset@example.com", "password": "Another123"})
     assert resp.status_code == 200
@@ -108,7 +115,7 @@ async def test_password_reset_flow(client: AsyncClient):
 
 async def test_reset_code_locks_after_too_many_attempts(client: AsyncClient):
     await register(client, email="lock@example.com")
-    with patch("app.modules.auth.service.generate_numeric_code", return_value="654321"):
+    with patch("app.modules.auth.codes.generate_numeric_code", return_value="654321"):
         await client.post(f"{API}/auth/password/forgot", json={"email": "lock@example.com"})
     for _ in range(5):
         await client.post(

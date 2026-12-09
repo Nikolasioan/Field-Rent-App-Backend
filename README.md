@@ -21,7 +21,15 @@ manage their fields, opening hours and bookings in the same app.
 - My bookings (upcoming, past, cancelled), booking details with the venue's contact, self-service
   cancellation within the venue's policy (card payments are refunded automatically).
 - One review per venue after playing there; edit or delete it. Venues can reply publicly.
-- Profile, edit details, change password (signs out every device), delete account. English and Greek.
+- Profile and edit details. English and Greek.
+
+**Accounts** (players and owners)
+- Sign in with email and password, Google or Facebook. Emails are confirmed with a 6-digit code;
+  booking, reviewing, adding venues and creating leagues need a confirmed email.
+- Forgot password by emailed code, change or add a password, change email (confirmed on the new
+  address), connect or disconnect Google and Facebook, see signed-in devices and sign them out,
+  delete the account. Security emails for every sensitive change. See
+  [docs/ACCOUNTS_SETUP.md](docs/ACCOUNTS_SETUP.md) for the keys to create.
 
 **Venue owners**
 - Several venues per owner, each with any number of fields of any sport.
@@ -94,6 +102,9 @@ docker compose exec api python -m scripts.seed   # demo data
 
 Demo accounts (password `Demo1234`): `player@demo.app` and `owner@demo.app`.
 
+Emails (verification and reset codes) are printed to the API log until SMTP is configured. Google and
+Facebook sign-in stay hidden until their keys are set: see [docs/ACCOUNTS_SETUP.md](docs/ACCOUNTS_SETUP.md).
+
 Interactive API docs are at http://localhost:8000/docs in development (disabled in production).
 
 Without Docker: Python 3.12+, PostgreSQL 16 and (optionally) Redis, then
@@ -111,6 +122,7 @@ Checks: `ruff check . && ruff format --check . && mypy app && pytest`.
 
 Open `android/` in Android Studio (or run `./gradlew assembleDebug`). JDK 17, compile SDK 36, min SDK 26.
 The debug build talks to `http://10.0.2.2:8000/api/v1/`, which is your machine as seen from the emulator.
+Optional keys for Google and Facebook sign-in go in `local.properties` (see [docs/ACCOUNTS_SETUP.md](docs/ACCOUNTS_SETUP.md)).
 On a real device, change `API_BASE_URL` for the debug build type in `app/build.gradle.kts` and allow
 that host in `app/src/debug/res/xml/network_security_config.xml`.
 
@@ -150,10 +162,16 @@ The API assumes every request may be hand-crafted (curl, scripts), not sent by t
   isn't yours, so IDs can't be probed); players only see their own bookings.
 - **Auth**: Argon2id password hashing; short-lived JWT access tokens (algorithm pinned, issuer and
   audience checked); opaque refresh tokens stored hashed, rotated on every use, with reuse
-  detection that revokes the whole session family; password change and reset revoke all sessions.
-  Reset codes are single-use, expire, and lock after a few wrong attempts. Login and reset responses
-  never reveal whether an email is registered.
-- **Abuse limits**: Redis rate limits per IP and per account on login, registration, reset, booking
+  detection that revokes the whole session family. Access tokens carry their session, so signing a
+  device out takes effect immediately. Password change and reset revoke every other session.
+  Email codes are stored as HMACs, single-use, expire, and lock after 5 wrong attempts. Login and
+  reset responses never reveal whether an email is registered.
+- **Social sign-in**: Google ID tokens are verified locally against Google's published keys
+  (signature, audience, issuer, expiry, verified email). Facebook tokens are checked with Facebook's
+  `debug_token` (issued for this app, valid, same user) and read with `appsecret_proof`. A Google
+  sign-in on an unconfirmed email account takes it over only after wiping its password and sessions,
+  so nobody can pre-register someone else's address; Facebook never links automatically.
+- **Abuse limits**: Redis rate limits per IP and per account on login, registration, social sign-in, codes, reset, booking
   and reviews; caps on pending and upcoming bookings per player; idempotency keys on booking creation.
 - **Leagues**: only the organizer can change a league, its teams, players or results (`404` for anyone
   else); results are validated against the sport's rules and the teams' own rosters, so nobody can

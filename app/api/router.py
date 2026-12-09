@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter
 
+from app.modules.auth.router import account_router
 from app.modules.auth.router import router as auth_router
 from app.modules.availability.router import owner_router as availability_owner_router
 from app.modules.availability.router import public_router as availability_router
@@ -13,6 +14,7 @@ from app.modules.favorites.router import router as favorites_router
 from app.modules.fields.router import owner_router as fields_owner_router
 from app.modules.fields.router import public_router as fields_router
 from app.modules.leagues.router import leagues_router, matches_router, players_router, teams_router
+from app.modules.legal.router import router as legal_router
 from app.modules.payments.router import owner_router as payments_owner_router
 from app.modules.payments.router import router as payments_router
 from app.modules.reviews.router import owner_router as reviews_owner_router
@@ -26,6 +28,7 @@ for router in (
     auth_router,
     favorites_router,  # before users_router: /me/favorites must not be shadowed
     users_router,
+    account_router,
     companies_router,
     fields_router,
     availability_router,
@@ -36,6 +39,7 @@ for router in (
     teams_router,
     players_router,
     matches_router,
+    legal_router,
 ):
     api_router.include_router(router)
 

@@ -11,7 +11,7 @@ dependencies = [
     "pydantic>=2.14",
     "pydantic-settings>=2.16",
     "email-validator>=2.4",
-    "pyjwt>=2.15",
+    "pyjwt[crypto]>=2.15",
     "argon2-cffi>=25.1",
     "redis>=8.2",
     "stripe>=17.1",
@@ -39,6 +39,12 @@ ignore = ["B008", "S101", "RUF012", "RUF001", "RUF002", "RUF003"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S105", "S106", "E501"]
 "alembic/**" = ["E501"]
+# Email templates: long literal HTML and sentences read better unwrapped.
+"app/core/email/layout.py" = ["E501"]
+# Legal texts and their page stylesheet: prose and CSS read better unwrapped.
+"app/modules/legal/documents.py" = ["E501"]
+"app/modules/legal/render.py" = ["E501"]
+"app/modules/auth/emails.py" = ["E501"]
 
 [tool.mypy]
 python_version = "3.12"

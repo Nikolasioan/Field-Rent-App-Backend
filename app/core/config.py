@@ -38,7 +38,22 @@ class Settings(BaseSettings):
     access_token_ttl_minutes: int = 15
     refresh_token_ttl_days: int = 30
     password_reset_ttl_minutes: int = 15
-    password_reset_max_attempts: int = 5
+    password_reset_max_attempts: int = 5  # wrong guesses before a one-time code stops working
+    email_verification_ttl_minutes: int = 60 * 24
+    email_code_ttl_minutes: int = 30  # email change and account deletion codes
+    email_code_resend_seconds: int = 60  # minimum time between two codes of the same kind
+
+    # --- Social sign-in -----------------------------------------------------------------------
+    # OAuth client IDs whose Google ID tokens are accepted: the *Web application* client ID that the
+    # app passes to Credential Manager as serverClientId. JSON list, e.g. ["123-abc.apps.googleusercontent.com"].
+    google_client_ids: list[str] = Field(default_factory=list)
+    facebook_app_id: str | None = None
+    facebook_app_secret: SecretStr | None = None
+    facebook_graph_version: str = "v24.0"
+
+    # Version (date) of the Terms of Service and Privacy Policy that new accounts accept. Bump it when
+    # the texts in app/modules/legal change; each account stores the version it accepted.
+    legal_version: str = "2026-12-09"
 
     # --- Bookings ----------------------------------------------------------------------------
     booking_hold_minutes: int = 15  # how long an unpaid online booking blocks its slot
@@ -66,6 +81,9 @@ class Settings(BaseSettings):
     smtp_password: SecretStr | None = None
     smtp_from: str = "SportSpot <no-reply@sportspot.app>"
     smtp_starttls: bool = True
+    smtp_ssl: bool = False  # implicit TLS (usually port 465) instead of STARTTLS
+    # console | smtp | memory. Empty: smtp when SMTP_HOST is set, otherwise console.
+    email_provider: str | None = None
 
     @field_validator("currency")
     @classmethod
@@ -82,11 +100,21 @@ class Settings(BaseSettings):
                 raise ValueError("ALLOWED_HOSTS must be restricted in production")
             if not self.redis_url:
                 raise ValueError("REDIS_URL is required in production (rate limiting)")
+            if self.email_provider in ("console", "memory") or (not self.email_provider and not self.smtp_host):
+                raise ValueError("A real email provider (SMTP_HOST) is required in production")
         return self
 
     @property
     def is_production(self) -> bool:
         return self.environment == Environment.PRODUCTION
+
+    @property
+    def google_enabled(self) -> bool:
+        return bool(self.google_client_ids)
+
+    @property
+    def facebook_enabled(self) -> bool:
+        return bool(self.facebook_app_id and self.facebook_app_secret)
 
     @property
     def payments_enabled(self) -> bool:

@@ -24,6 +24,7 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, password_hash: str | None) -> bool:
+    """Constant work whether or not the account has a password, so timing reveals nothing."""
     try:
         return _hasher.verify(password_hash or _DUMMY_HASH, password) and password_hash is not None
     except (VerifyMismatchError, VerificationError, InvalidHashError):
@@ -39,9 +40,12 @@ class AccessTokenClaims:
     user_id: uuid.UUID
     role: str
     token_version: int
+    session_id: uuid.UUID | None
 
 
-def create_access_token(user_id: uuid.UUID, role: str, token_version: int) -> tuple[str, int]:
+def create_access_token(
+    user_id: uuid.UUID, role: str, token_version: int, session_id: uuid.UUID | None = None
+) -> tuple[str, int]:
     """Return (jwt, expires_in_seconds)."""
     settings = get_settings()
     now = datetime.now(UTC)
@@ -58,6 +62,8 @@ def create_access_token(user_id: uuid.UUID, role: str, token_version: int) -> tu
         "jti": secrets.token_hex(8),
         "typ": "access",
     }
+    if session_id is not None:
+        payload["sid"] = str(session_id)  # the refresh-token family: revoking it ends this session now
     token = jwt.encode(payload, settings.jwt_secret.get_secret_value(), algorithm=settings.jwt_algorithm)
     return token, int(ttl.total_seconds())
 
@@ -75,8 +81,12 @@ def decode_access_token(token: str) -> AccessTokenClaims | None:
         )
         if payload.get("typ") != "access":
             return None
+        sid = payload.get("sid")
         return AccessTokenClaims(
-            user_id=uuid.UUID(payload["sub"]), role=str(payload["role"]), token_version=int(payload["tv"])
+            user_id=uuid.UUID(payload["sub"]),
+            role=str(payload["role"]),
+            token_version=int(payload["tv"]),
+            session_id=uuid.UUID(sid) if sid else None,
         )
     except (jwt.PyJWTError, KeyError, ValueError, TypeError):
         return None
