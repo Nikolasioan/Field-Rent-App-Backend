@@ -7,6 +7,7 @@ from app.modules.bookings.models import Booking
 from app.modules.companies.models import Company
 from app.modules.favorites.models import Favorite
 from app.modules.fields.models import Field, FieldPhoto
+from app.modules.leagues.models import League, Match, MatchEvent, Player, PlayerMatchStat, Team
 from app.modules.payments.models import Payment, ProcessedWebhookEvent
 from app.modules.reviews.models import Review
 from app.modules.users.models import User
@@ -20,10 +21,16 @@ __all__ = [
     "Favorite",
     "Field",
     "FieldPhoto",
+    "League",
+    "Match",
+    "MatchEvent",
     "PasswordResetCode",
     "Payment",
+    "Player",
+    "PlayerMatchStat",
     "ProcessedWebhookEvent",
     "RefreshToken",
     "Review",
+    "Team",
     "User",
 ]

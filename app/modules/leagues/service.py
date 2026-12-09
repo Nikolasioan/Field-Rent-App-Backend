@@ -1,0 +1,543 @@
+"""Leagues, teams and players: creation, editing and the read views (table, statistics, team page)."""
+
+import uuid
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from sqlalchemy import Select, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import Conflict, NotFound, ValidationFailed
+from app.core.schemas import Page, PageParams
+from app.modules.companies.models import Company
+from app.modules.fields.models import Sport
+from app.modules.leagues.access import (
+    LeagueContext,
+    get_league,
+    get_organized_league,
+    get_organized_player,
+    get_organized_team,
+    is_organizer,
+    load_context,
+)
+from app.modules.leagues.models import (
+    League,
+    LeagueFormat,
+    Match,
+    MatchEvent,
+    MatchStage,
+    MatchStatus,
+    Player,
+    PlayerMatchStat,
+    Team,
+)
+from app.modules.leagues.presenters import field_names, league_status, match_out, team_brief, team_out
+from app.modules.leagues.rules import get_rules
+from app.modules.leagues.rules.base import FORMAT_KEYS
+from app.modules.leagues.rules.football import FootballSettings
+from app.modules.leagues.schemas import (
+    CompanyBrief,
+    LeaderCategoryOut,
+    LeaderEntry,
+    LeagueCreate,
+    LeagueOut,
+    LeagueStatsOut,
+    LeagueSummaryOut,
+    LeagueUpdate,
+    PlayerCreate,
+    PlayerOut,
+    PlayerUpdate,
+    StandingGroup,
+    StandingRow,
+    StandingsOut,
+    SuspensionOut,
+    TeamCreate,
+    TeamDetailOut,
+    TeamOut,
+    TeamUpdate,
+)
+from app.modules.leagues.standings import build_table, team_form
+from app.modules.leagues.statistics import leaders, player_totals, suspensions
+from app.modules.users.models import User
+
+MAX_LEAGUES_PER_ORGANIZER = 30
+MAX_TEAMS = 32
+MAX_PLAYERS_PER_TEAM = 40
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+# ---------------------------------------------------------------- leagues
+
+
+def _counts() -> dict[str, Any]:
+    done = (MatchStatus.COMPLETED, MatchStatus.CANCELLED)
+    return {
+        "teams": select(func.count()).where(Team.league_id == League.id).scalar_subquery(),
+        "matches": select(func.count()).where(Match.league_id == League.id).scalar_subquery(),
+        "done": select(func.count()).where(Match.league_id == League.id, Match.status.in_(done)).scalar_subquery(),
+        "knockout": select(func.count())
+        .where(Match.league_id == League.id, Match.stage == MatchStage.KNOCKOUT)
+        .scalar_subquery(),
+    }
+
+
+def _summary_query() -> Select[Any]:
+    counts = _counts()
+    return select(
+        League,
+        Company,
+        counts["teams"].label("teams"),
+        counts["matches"].label("matches"),
+        counts["done"].label("done"),
+        counts["knockout"].label("knockout"),
+    ).outerjoin(Company, Company.id == League.company_id)
+
+
+def _company_brief(company: Company | None) -> CompanyBrief | None:
+    return CompanyBrief(id=company.id, name=company.name, city=company.city) if company else None
+
+
+def _summary(row: Any, user: User | None) -> LeagueSummaryOut:
+    league: League = row.League
+    return LeagueSummaryOut(
+        id=league.id,
+        name=league.name,
+        season=league.season,
+        sport=league.sport,
+        format=league.format,
+        status=league_status(league.format, row.matches, row.done, row.knockout),
+        is_public=league.is_public,
+        is_organizer=is_organizer(league, user),
+        team_count=row.teams,
+        company=_company_brief(row.Company),
+        created_at=league.created_at,
+    )
+
+
+async def list_leagues(
+    session: AsyncSession,
+    user: User | None,
+    page: PageParams,
+    *,
+    sport: Sport | None = None,
+    query: str | None = None,
+    mine: bool = False,
+    company_id: uuid.UUID | None = None,
+) -> Page[LeagueSummaryOut]:
+    conditions: list[Any] = []
+    if mine:
+        if user is None:
+            return Page(items=[], total=0, page=page.page, page_size=page.page_size)
+        conditions.append(League.organizer_id == user.id)
+    else:
+        conditions.append(League.is_public.is_(True))
+    if sport is not None:
+        conditions.append(League.sport == sport)
+    if company_id is not None:
+        conditions.append(League.company_id == company_id)
+    if query:
+        pattern = f"%{_escape_like(query.strip()[:100])}%"
+        conditions.append(or_(League.name.ilike(pattern, escape="\\"), League.season.ilike(pattern, escape="\\")))
+
+    total = await session.scalar(select(func.count()).select_from(League).where(*conditions)) or 0
+    rows = (
+        await session.execute(
+            _summary_query()
+            .where(*conditions)
+            .order_by(League.created_at.desc(), League.id)
+            .offset(page.offset)
+            .limit(page.page_size)
+        )
+    ).all()
+    return Page(items=[_summary(r, user) for r in rows], total=total, page=page.page, page_size=page.page_size)
+
+
+async def _check_company(session: AsyncSession, company_id: uuid.UUID, user: User) -> Company:
+    company = await session.scalar(
+        select(Company).where(Company.id == company_id, Company.owner_id == user.id, Company.is_active.is_(True))
+    )
+    if company is None:
+        raise NotFound("Company not found")
+    return company
+
+
+def _check_timezone(name: str) -> None:
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValidationFailed("Unknown time zone", details=[{"field": "timezone", "message": "Unknown"}]) from exc
+
+
+async def create_league(session: AsyncSession, user: User, data: LeagueCreate) -> LeagueOut:
+    owned = await session.scalar(select(func.count()).where(League.organizer_id == user.id)) or 0
+    if owned >= MAX_LEAGUES_PER_ORGANIZER:
+        raise Conflict(f"You can organize up to {MAX_LEAGUES_PER_ORGANIZER} leagues", code="league_limit")
+    _check_timezone(data.timezone)
+    if data.company_id is not None:
+        await _check_company(session, data.company_id, user)
+    rules = get_rules(data.sport)
+    settings = rules.parse_settings(data.settings)
+    league = League(
+        organizer_id=user.id,
+        company_id=data.company_id,
+        name=data.name,
+        season=data.season,
+        description=data.description,
+        sport=data.sport,
+        format=data.format,
+        is_public=data.is_public,
+        timezone=data.timezone,
+        settings=settings.model_dump(),
+    )
+    session.add(league)
+    await session.flush()
+    return await league_detail(session, league.id, user)
+
+
+async def league_detail(session: AsyncSession, league_id: uuid.UUID, user: User | None) -> LeagueOut:
+    row = (await session.execute(_summary_query().where(League.id == league_id))).one_or_none()
+    if row is None:
+        raise NotFound("League not found")
+    summary = _summary(row, user)
+    league: League = row.League
+    ctx = await load_context(session, league)
+    organizer = await session.get(User, league.organizer_id)
+    group_matches = [m for m in ctx.matches if m.stage is MatchStage.GROUP]
+    knockout_started = row.knockout > 0
+    return LeagueOut(
+        **summary.model_dump(),
+        description=league.description,
+        timezone=league.timezone,
+        organizer_name=organizer.full_name if organizer else "",
+        settings=ctx.settings.model_dump(),
+        teams=[team_out(t, organizer=summary.is_organizer) for t in ctx.teams],
+        has_schedule=row.matches > 0,
+        has_results=any(m.status is MatchStatus.COMPLETED for m in ctx.matches),
+        match_count=row.matches,
+        completed_count=row.done,
+        can_start_knockout=(
+            league.format is LeagueFormat.GROUPS_KNOCKOUT
+            and not knockout_started
+            and bool(group_matches)
+            and all(m.status in (MatchStatus.COMPLETED, MatchStatus.CANCELLED) for m in group_matches)
+        ),
+        knockout_started=knockout_started,
+    )
+
+
+async def update_league(session: AsyncSession, league_id: uuid.UUID, user: User, data: LeagueUpdate) -> LeagueOut:
+    league = await get_organized_league(session, league_id, user)
+    changes = data.model_dump(exclude_unset=True)
+    if "name" in changes and changes["name"] is None:
+        raise ValidationFailed("Name cannot be empty", details=[{"field": "name", "message": "Required"}])
+    if "is_public" in changes and changes["is_public"] is None:
+        changes.pop("is_public")
+    if changes.get("company_id") is not None:
+        await _check_company(session, changes["company_id"], user)
+    if "settings" in changes:
+        raw = changes.pop("settings") or {}
+        league.settings = await _merged_settings(session, league, raw)
+    for key, value in changes.items():
+        setattr(league, key, value)
+    await session.flush()
+    return await league_detail(session, league.id, user)
+
+
+async def _merged_settings(session: AsyncSession, league: League, raw: dict[str, Any]) -> dict[str, Any]:
+    rules = get_rules(league.sport)
+    current = rules.parse_settings(league.settings).model_dump()
+    merged = rules.parse_settings({**current, **raw}).model_dump()
+    changed = {key for key in merged if merged[key] != current.get(key)}
+    if changed & FORMAT_KEYS and await _has_matches(session, league.id):
+        raise Conflict("The fixture format cannot change after the schedule is created", code="settings_locked")
+    if changed & rules.scoring_keys and await _has_results(session, league.id):
+        raise Conflict("Scoring rules cannot change after results are entered", code="settings_locked")
+    return merged
+
+
+async def _has_matches(session: AsyncSession, league_id: uuid.UUID) -> bool:
+    return await session.scalar(select(Match.id).where(Match.league_id == league_id).limit(1)) is not None
+
+
+async def _has_results(session: AsyncSession, league_id: uuid.UUID) -> bool:
+    found = await session.scalar(
+        select(Match.id).where(Match.league_id == league_id, Match.status == MatchStatus.COMPLETED).limit(1)
+    )
+    return found is not None
+
+
+async def delete_league(session: AsyncSession, league_id: uuid.UUID, user: User) -> None:
+    league = await get_organized_league(session, league_id, user)
+    await session.delete(league)
+    await session.flush()
+
+
+# ---------------------------------------------------------------- teams
+
+
+def _teams_locked(league: League, has_matches: bool) -> bool:
+    """Fixtures are generated from the team list, so it is frozen once they exist (custom leagues excepted)."""
+    return has_matches and league.format is not LeagueFormat.CUSTOM
+
+
+async def _check_team_name(
+    session: AsyncSession, league_id: uuid.UUID, name: str, exclude: uuid.UUID | None = None
+) -> None:
+    stmt = select(Team.id).where(Team.league_id == league_id, func.lower(Team.name) == name.lower())
+    if exclude is not None:
+        stmt = stmt.where(Team.id != exclude)
+    if await session.scalar(stmt) is not None:
+        raise Conflict("A team with this name is already in the league", code="team_exists")
+
+
+async def add_team(session: AsyncSession, league_id: uuid.UUID, user: User, data: TeamCreate) -> TeamOut:
+    league = await get_organized_league(session, league_id, user)
+    if _teams_locked(league, await _has_matches(session, league.id)):
+        raise Conflict("Teams cannot be added after the schedule is created", code="schedule_exists")
+    count = await session.scalar(select(func.count()).where(Team.league_id == league.id)) or 0
+    if count >= MAX_TEAMS:
+        raise Conflict(f"A league can have up to {MAX_TEAMS} teams", code="team_limit")
+    await _check_team_name(session, league.id, data.name)
+    seed = data.seed
+    if seed is None:
+        seed = (await session.scalar(select(func.max(Team.seed)).where(Team.league_id == league.id)) or 0) + 1
+    team = Team(league_id=league.id, **data.model_dump(exclude={"seed"}), seed=seed)
+    session.add(team)
+    await session.flush()
+    return team_out(team, organizer=True, player_count=0)
+
+
+async def update_team(session: AsyncSession, team_id: uuid.UUID, user: User, data: TeamUpdate) -> TeamOut:
+    league, team = await get_organized_team(session, team_id, user)
+    changes = data.model_dump(exclude_unset=True)
+    if "name" in changes:
+        if changes["name"] is None:
+            raise ValidationFailed("Name cannot be empty", details=[{"field": "name", "message": "Required"}])
+        await _check_team_name(session, league.id, changes["name"], exclude=team.id)
+    if "seed" in changes:
+        if changes["seed"] is None:
+            changes.pop("seed")
+        elif changes["seed"] != team.seed and _teams_locked(league, await _has_matches(session, league.id)):
+            raise Conflict("Seeds cannot change after the schedule is created", code="schedule_exists")
+    for key, value in changes.items():
+        setattr(team, key, value)
+    await session.flush()
+    count = await session.scalar(select(func.count()).where(Player.team_id == team.id)) or 0
+    return team_out(team, organizer=True, player_count=count)
+
+
+async def delete_team(session: AsyncSession, team_id: uuid.UUID, user: User) -> None:
+    league, team = await get_organized_team(session, team_id, user)
+    plays = await session.scalar(
+        select(Match.id).where(or_(Match.home_team_id == team.id, Match.away_team_id == team.id)).limit(1)
+    )
+    if _teams_locked(league, await _has_matches(session, league.id)) or plays is not None:
+        raise Conflict("This team already has fixtures", code="schedule_exists")
+    await session.delete(team)
+    await session.flush()
+
+
+# ---------------------------------------------------------------- players
+
+
+async def _check_number(
+    session: AsyncSession, team_id: uuid.UUID, number: int | None, exclude: uuid.UUID | None = None
+) -> None:
+    if number is None:
+        return
+    stmt = select(Player.id).where(Player.team_id == team_id, Player.number == number)
+    if exclude is not None:
+        stmt = stmt.where(Player.id != exclude)
+    if await session.scalar(stmt) is not None:
+        raise Conflict("Another player of the team wears this number", code="number_taken")
+
+
+async def add_player(session: AsyncSession, team_id: uuid.UUID, user: User, data: PlayerCreate) -> PlayerOut:
+    _, team = await get_organized_team(session, team_id, user)
+    count = await session.scalar(select(func.count()).where(Player.team_id == team.id)) or 0
+    if count >= MAX_PLAYERS_PER_TEAM:
+        raise Conflict(f"A team can have up to {MAX_PLAYERS_PER_TEAM} players", code="player_limit")
+    await _check_number(session, team.id, data.number)
+    player = Player(team_id=team.id, **data.model_dump())
+    session.add(player)
+    await session.flush()
+    return PlayerOut(id=player.id, name=player.name, number=player.number, position=player.position)
+
+
+async def update_player(session: AsyncSession, player_id: uuid.UUID, user: User, data: PlayerUpdate) -> PlayerOut:
+    _, player = await get_organized_player(session, player_id, user)
+    changes = data.model_dump(exclude_unset=True)
+    if "name" in changes and changes["name"] is None:
+        raise ValidationFailed("Name cannot be empty", details=[{"field": "name", "message": "Required"}])
+    if "number" in changes:
+        await _check_number(session, player.team_id, changes["number"], exclude=player.id)
+    for key, value in changes.items():
+        setattr(player, key, value)
+    await session.flush()
+    return PlayerOut(id=player.id, name=player.name, number=player.number, position=player.position)
+
+
+async def delete_player(session: AsyncSession, player_id: uuid.UUID, user: User) -> None:
+    _, player = await get_organized_player(session, player_id, user)
+    in_events = await session.scalar(
+        select(MatchEvent.id)
+        .where(or_(MatchEvent.player_id == player.id, MatchEvent.assist_player_id == player.id))
+        .limit(1)
+    )
+    in_stats = await session.scalar(select(PlayerMatchStat.id).where(PlayerMatchStat.player_id == player.id).limit(1))
+    if in_events is not None or in_stats is not None:
+        raise Conflict("This player has match records; edit those results first", code="player_has_records")
+    await session.delete(player)
+    await session.flush()
+
+
+# ---------------------------------------------------------------- read views
+
+
+def _suspensions(ctx: LeagueContext) -> dict[uuid.UUID, int]:
+    if not ctx.rules.has_suspensions:
+        return {}
+    assert isinstance(ctx.settings, FootballSettings)
+    return suspensions(ctx.settings, ctx.teams, ctx.matches)
+
+
+async def standings(session: AsyncSession, league_id: uuid.UUID) -> StandingsOut:
+    league = await get_league(session, league_id)
+    ctx = await load_context(session, league)
+    teams = ctx.team_map
+    if league.format is LeagueFormat.GROUPS_KNOCKOUT:
+        labels = sorted({t.group_label for t in ctx.teams if t.group_label})
+        buckets: list[tuple[str | None, list[Team]]] = [
+            (label, [t for t in ctx.teams if t.group_label == label]) for label in labels
+        ]
+        advance: int = ctx.settings.advance_per_group
+    elif league.format is LeagueFormat.KNOCKOUT:
+        buckets, advance = [], 0
+    else:
+        buckets, advance = [(None, ctx.teams)], 0
+
+    groups = []
+    for label, members in buckets:
+        rows = build_table(ctx.rules, ctx.settings, members, ctx.matches)
+        sets = ctx.rules.score_unit == "sets"
+        games = league.sport in (Sport.TENNIS, Sport.PADEL)
+        rallies = league.sport is Sport.VOLLEYBALL
+        groups.append(
+            StandingGroup(
+                label=label,
+                rows=[
+                    StandingRow(
+                        position=i,
+                        team=team_brief(teams[r.team_id]),
+                        played=r.played,
+                        won=r.won,
+                        drawn=r.drawn,
+                        lost=r.lost,
+                        scored=r.scored,
+                        conceded=r.conceded,
+                        diff=r.diff,
+                        points=r.points,
+                        sets_won=r.extras.sets_won if sets else None,
+                        sets_lost=r.extras.sets_lost if sets else None,
+                        games_won=r.extras.games_won if games else None,
+                        games_lost=r.extras.games_lost if games else None,
+                        rallies_won=r.extras.rallies_won if rallies else None,
+                        rallies_lost=r.extras.rallies_lost if rallies else None,
+                        form=r.form,
+                        qualifies=i <= advance,
+                    )
+                    for i, r in enumerate(rows, start=1)
+                ],
+            )
+        )
+    return StandingsOut(sport=league.sport, groups=groups)
+
+
+async def league_stats(session: AsyncSession, league_id: uuid.UUID) -> LeagueStatsOut:
+    league = await get_league(session, league_id)
+    ctx = await load_context(session, league)
+    totals = player_totals(ctx.rules, ctx.matches)
+    team_of = ctx.player_team
+    teams, players = ctx.team_map, ctx.player_map
+    categories = []
+    for category in ctx.rules.leader_categories:
+        entries = [
+            LeaderEntry(
+                player_id=leader.player_id,
+                player_name=players[leader.player_id].name,
+                team=team_brief(teams[leader.team_id]),
+                value=leader.value,
+                games=leader.games,
+                per_game=round(leader.value / leader.games, 1) if category.per_game and leader.games else None,
+            )
+            for leader in leaders(category, totals, team_of)
+        ]
+        categories.append(LeaderCategoryOut(key=category.key, entries=entries))
+    played = [m for m in ctx.matches if m.status is MatchStatus.COMPLETED and m.home_score is not None]
+    total = sum((m.home_score or 0) + (m.away_score or 0) for m in played if not (m.detail or {}).get("walkover"))
+    counted = sum(1 for m in played if not (m.detail or {}).get("walkover"))
+    suspended = [
+        SuspensionOut(
+            player_id=player_id,
+            player_name=players[player_id].name,
+            team=team_brief(teams[team_of[player_id]]),
+            matches=count,
+        )
+        for player_id, count in _suspensions(ctx).items()
+        if player_id in players
+    ]
+    return LeagueStatsOut(
+        sport=league.sport,
+        categories=categories,
+        matches_played=len(played),
+        total_scored=total,
+        average_per_match=round(total / counted, 2) if counted else 0.0,
+        suspended=suspended,
+    )
+
+
+async def team_detail(session: AsyncSession, team_id: uuid.UUID, user: User | None) -> TeamDetailOut:
+    team = await session.get(Team, team_id)
+    if team is None:
+        raise NotFound("Team not found")
+    league = await get_league(session, team.league_id)
+    ctx = await load_context(session, league)
+    team = ctx.team_map[team_id]
+    organizer = is_organizer(league, user)
+    totals = player_totals(ctx.rules, ctx.matches)
+    banned = _suspensions(ctx)
+    matches = [m for m in ctx.matches if team.id in (m.home_team_id, m.away_team_id)]
+    matches.sort(key=lambda m: (m.stage is MatchStage.KNOCKOUT, m.round, m.bracket_index or 0))
+    fields = await field_names(session, matches)
+    teams = ctx.team_map
+    base = team_out(team, organizer=organizer)
+    players = []
+    for p in sorted(team.players, key=lambda p: (p.number is None, p.number or 0, p.name)):
+        total = totals.get(p.id)
+        stats = dict(total.stats) if total else {}
+        players.append(
+            PlayerOut(
+                id=p.id,
+                name=p.name,
+                number=p.number,
+                position=p.position,
+                suspended_matches=banned.get(p.id, 0),
+                yellow_cards=stats.get("yellow_cards", 0),
+                red_cards=stats.get("red_cards", 0),
+                stats=stats,
+                appearances=total.appearances if total else 0,
+            )
+        )
+    return TeamDetailOut(
+        **base.model_dump(),
+        league_id=league.id,
+        league_name=league.name,
+        sport=league.sport,
+        is_organizer=organizer,
+        players=players,
+        form=team_form(team.id, ctx.matches),
+        matches=[match_out(m, teams, fields) for m in matches],
+    )

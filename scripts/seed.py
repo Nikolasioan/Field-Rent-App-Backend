@@ -5,10 +5,11 @@ venues in Athens and Thessaloniki with fields of every sport and realistic sched
 """
 
 import asyncio
-from datetime import time
+from datetime import date, time, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import SessionFactory
@@ -16,6 +17,10 @@ from app.core.security import hash_password
 from app.modules.availability.models import AvailabilityRule
 from app.modules.companies.models import Company
 from app.modules.fields.models import Field, Sport, Surface
+from app.modules.leagues import fixtures
+from app.modules.leagues import service as leagues
+from app.modules.leagues.models import EventType, LeagueFormat
+from app.modules.leagues.schemas import EventIn, LeagueCreate, PlayerCreate, ResultIn, ScheduleIn, TeamCreate
 from app.modules.users.models import User, UserRole
 
 WEEKDAYS = [1, 2, 3, 4, 5]
@@ -68,6 +73,68 @@ VENUES = [
 ]
 
 
+DEMO_TEAMS = [
+    ("Marousi Lions", "MAR", "#F2C94C"),
+    ("Kifisia Eagles", "KIF", "#2F80ED"),
+    ("Halandri United", "HAL", "#EB5757"),
+    ("Psychiko Rovers", "PSY", "#27AE60"),
+    ("Glyfada Sharks", "GLY", "#56CCF2"),
+    ("Piraeus Stars", "PIR", "#9B51E0"),
+]
+DEMO_PLAYERS = ["Nikos", "Giorgos", "Kostas", "Dimitris", "Yannis", "Alexis", "Petros"]
+
+
+async def seed_league(session: AsyncSession, owner: User, company: Company) -> None:
+    """A 5-a-side league hosted by the first venue, with three rounds already played."""
+    league = await leagues.create_league(
+        session,
+        owner,
+        LeagueCreate(
+            name="Marousi 5-a-side League",
+            season="2026-27",
+            description="Weeknight 5-a-side league. Matches on Pitch A at 21:00.",
+            sport=Sport.FOOTBALL,
+            format=LeagueFormat.ROUND_ROBIN,
+            company_id=company.id,
+            settings={"legs": 2},
+        ),
+    )
+    rosters = []
+    for name, short, color in DEMO_TEAMS:
+        team = await leagues.add_team(session, league.id, owner, TeamCreate(name=name, short_name=short, color=color))
+        players = [
+            (await leagues.add_player(session, team.id, owner, PlayerCreate(name=f"{first} {short}", number=n + 1))).id
+            for n, first in enumerate(DEMO_PLAYERS)
+        ]
+        rosters.append((team.id, players))
+    start = date.today() - timedelta(days=21)
+    matches = await fixtures.generate_schedule(
+        session, league.id, owner, ScheduleIn(start_date=start, days_between_rounds=7, kickoff_time=time(21))
+    )
+    squads = dict(rosters)
+    for i, match in enumerate(m for m in matches if m.round <= 3):
+        assert match.home_team and match.away_team
+        home, away = (i * 7 + 3) % 4, (i * 5 + 1) % 3
+        home_players, away_players = squads[match.home_team.id], squads[match.away_team.id]
+        events = [
+            EventIn(
+                type=EventType.GOAL,
+                team_id=match.home_team.id,
+                player_id=home_players[g % 5],
+                assist_player_id=home_players[(g + 1) % 5],
+                minute=8 + g * 11,
+            )
+            for g in range(home)
+        ] + [
+            EventIn(type=EventType.GOAL, team_id=match.away_team.id, player_id=away_players[g % 5], minute=12 + g * 9)
+            for g in range(away)
+        ]
+        events.append(EventIn(type=EventType.YELLOW_CARD, team_id=match.away_team.id, player_id=away_players[i % 6]))
+        await fixtures.submit_result(
+            session, match.id, owner, ResultIn(home_score=home, away_score=away, events=events)
+        )
+
+
 async def main() -> None:
     settings = get_settings()
     async with SessionFactory() as session, session.begin():
@@ -91,6 +158,7 @@ async def main() -> None:
         session.add_all([owner, player])
         await session.flush()
 
+        companies = []
         for venue in VENUES:
             avg, count = venue["rating"]
             company = Company(
@@ -111,6 +179,7 @@ async def main() -> None:
             )
             session.add(company)
             await session.flush()
+            companies.append(company)
             for order, (name, sport, surface, indoor, per_side, price) in enumerate(venue["fields"]):
                 field = Field(
                     company_id=company.id,
@@ -158,6 +227,7 @@ async def main() -> None:
                         ),
                     ]
                 )
+        await seed_league(session, owner, companies[0])
     print(f"Seeded demo data. API: {settings.public_base_url}{settings.api_prefix}")
     print("  owner@demo.app / Demo1234   player@demo.app / Demo1234")
 

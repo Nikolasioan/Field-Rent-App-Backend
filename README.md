@@ -36,6 +36,24 @@ manage their fields, opening hours and bookings in the same app.
   window, payment methods, visibility) and field editor (photos, sport, surface, price, visibility).
 - Card payouts through Stripe Connect (Express onboarding opened from the app).
 
+**Leagues** (any account can organize; a venue can host its own leagues on its fields)
+- Football, basketball, volleyball, tennis and padel, each with its own correct scoring rules.
+- Formats: round robin (single or home and away), knockout bracket (byes for the top seeds), groups
+  then knockout (snake-drafted groups, bracket drawn from the tables keeping group mates apart) and
+  custom (every match added by hand, league or knockout).
+- Teams (seed, colors, captain) and players (number, position). Fixtures get dates from a start day,
+  days between rounds and a kick-off time in the league's time zone; matches can be moved, linked to a
+  field of the hosting venue, postponed or cancelled.
+- Results: football goals, penalties, own goals, assists, yellow and red cards and penalty shoot-outs in
+  drawn knockout matches; basketball quarters (or halves) plus overtime and box scores; volleyball sets
+  (25 with two clear, tie-break to 15) and player points, aces and blocks; tennis and padel sets
+  (6-4, 7-5, 7-6, short sets, super tie-break). Walkovers use each sport's official score.
+- Tables with each sport's points and tie-breakers (football 3/1/0; basketball 2/1, 0 for a forfeit;
+  volleyball 3/3/2/1/0 by sets; set and game differences for racket sports), recent form and the
+  places that qualify from each group.
+- Leaderboards (goals, assists, cards; points, rebounds, assists, steals, blocks per game; volleyball
+  points, aces, blocks) and football suspensions from red cards and accumulated yellows.
+
 ## Repository layout
 
 ```
@@ -44,7 +62,9 @@ manage their fields, opening hours and bookings in the same app.
   app/db/                    declarative base, naming conventions, model registry
   app/modules/<feature>/     models.py · schemas.py · service.py · router.py per feature
                              (auth, users, companies, fields, availability, bookings, payments,
-                             reviews, favorites)
+                             reviews, favorites, leagues)
+  app/modules/leagues/rules/ one rules class per sport: result validation, table points, tie-breakers
+  app/modules/leagues/       scheduling.py (fixture formats), standings.py, statistics.py
   alembic/                   migrations
   scripts/seed.py            demo data
   tests/                     pytest suite (real PostgreSQL)
@@ -135,6 +155,10 @@ The API assumes every request may be hand-crafted (curl, scripts), not sent by t
   never reveal whether an email is registered.
 - **Abuse limits**: Redis rate limits per IP and per account on login, registration, reset, booking
   and reviews; caps on pending and upcoming bookings per player; idempotency keys on booking creation.
+- **Leagues**: only the organizer can change a league, its teams, players or results (`404` for anyone
+  else); results are validated against the sport's rules and the teams' own rosters, so nobody can
+  post impossible scores or stats for players of another team. Captains' phone numbers are shown to
+  the organizer only.
 - **Payments**: Stripe webhooks are signature-verified and processed exactly once; card data never
   touches the API (PaymentSheet talks to Stripe directly).
 - **Uploads**: size-limited, decoded and re-encoded with Pillow (strips metadata and anything that
