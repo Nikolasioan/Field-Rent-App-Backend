@@ -3,13 +3,14 @@ from collections.abc import Sequence
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import Select, and_, distinct, func, literal, select
+from sqlalchemy import Select, and_, distinct, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
 from app.core.errors import NotFound, ValidationFailed
 from app.core.schemas import Page, PageParams
+from app.modules.availability.models import AvailabilityRule
 from app.modules.companies.models import Company
 from app.modules.companies.schemas import (
     CompanyContactOut,
@@ -61,12 +62,26 @@ async def search_companies(
     sort: CompanySort = CompanySort.RECOMMENDED,
     favorites_only: bool = False,
 ) -> Page[CompanySummaryOut]:
+    # "From" price: the cheapest slot players can book, so off-peak prices in the opening hours count.
+    rule_prices = (
+        select(AvailabilityRule.field_id, func.min(AvailabilityRule.price_cents).label("min_rule_price"))
+        .where(
+            AvailabilityRule.is_active.is_(True),
+            AvailabilityRule.price_cents.is_not(None),
+            or_(AvailabilityRule.valid_until.is_(None), AvailabilityRule.valid_until >= func.current_date()),
+        )
+        .group_by(AvailabilityRule.field_id)
+        .subquery()
+    )
     fields_agg = (
         select(
             Field.company_id.label("company_id"),
             func.array_agg(distinct(Field.sport)).label("sports"),
-            func.min(Field.base_price_cents).label("min_price"),
+            func.min(
+                func.least(Field.base_price_cents, func.coalesce(rule_prices.c.min_rule_price, Field.base_price_cents))
+            ).label("min_price"),
         )
+        .outerjoin(rule_prices, rule_prices.c.field_id == Field.id)
         .where(Field.is_active.is_(True))
         .group_by(Field.company_id)
     )

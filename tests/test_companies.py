@@ -145,3 +145,30 @@ async def test_favorites(client: AsyncClient):
     assert favs["total"] == 1 and favs["items"][0]["is_favorite"] is True
     detail = (await client.get(f"{API}/companies/{cid}", headers=player["headers"])).json()
     assert detail["is_favorite"] is True
+
+
+async def test_from_price_includes_cheaper_opening_hours(client: AsyncClient):
+    venue = await setup_venue(client)  # 40.00 base price
+    field_id = venue["field"]["id"]
+    rule = {"weekdays": [1, 2, 3, 4, 5], "start_time": "07:00", "end_time": "08:00", "slot_minutes": 60}
+
+    async def from_price() -> int:
+        return (await client.get(f"{API}/companies")).json()["items"][0]["min_price_cents"]
+
+    resp = await client.post(
+        f"{API}/owner/fields/{field_id}/rules", headers=venue["h"], json={**rule, "price_cents": 3000}
+    )
+    assert resp.status_code == 201, resp.text
+    assert await from_price() == 3000  # early-morning off-peak price
+
+    # Paused hours and hours that have ended don't count.
+    await client.put(
+        f"{API}/owner/rules/{resp.json()['id']}",
+        headers=venue["h"],
+        json={**rule, "price_cents": 3000, "is_active": False},
+    )
+    assert await from_price() == 4000
+    ended = {**rule, "start_time": "06:00", "end_time": "07:00", "price_cents": 2000, "valid_until": "2020-01-31"}
+    resp = await client.post(f"{API}/owner/fields/{field_id}/rules", headers=venue["h"], json=ended)
+    assert resp.status_code == 201, resp.text
+    assert await from_price() == 4000
