@@ -57,6 +57,7 @@ from app.modules.leagues.schemas import (
 )
 from app.modules.leagues.standings import build_table
 from app.modules.leagues.statistics import suspensions
+from app.modules.notifications import events as push_events
 from app.modules.users.models import User
 
 MAX_CUSTOM_MATCHES = 500
@@ -270,6 +271,7 @@ async def generate_schedule(
             ]
     session.add_all(matches)
     await session.flush()
+    await push_events.fixtures_published(session, league, user)
     return await list_matches(session, league.id)
 
 
@@ -301,6 +303,7 @@ async def start_knockout(session: AsyncSession, league_id: uuid.UUID, user: User
     matches = _bracket_matches(league, knockout(knockout_seeding(qualifiers)), data)
     session.add_all(matches)
     await session.flush()
+    await push_events.fixtures_published(session, league, user)
     return await list_matches(session, league.id)
 
 
@@ -361,12 +364,14 @@ async def create_match(session: AsyncSession, league_id: uuid.UUID, user: User, 
     )
     session.add(match)
     await session.flush()
+    await push_events.fixtures_published(session, league, user)
     teams = {t.id: t for t in (await session.scalars(select(Team).where(Team.id.in_(found)))).all()}
     return match_out(match, teams, await field_names(session, [match]))
 
 
 async def update_match(session: AsyncSession, match_id: uuid.UUID, user: User, data: MatchUpdate) -> MatchOut:
     league, match = await get_organized_match(session, match_id, user)
+    before = (match.scheduled_at, match.field_id, match.location, match.status)
     changes = data.model_dump(exclude_unset=True)
     if "field_id" in changes:
         match.field_id = await _resolve_field(session, league, changes.pop("field_id"))
@@ -383,6 +388,8 @@ async def update_match(session: AsyncSession, match_id: uuid.UUID, user: User, d
         match.status = status
     await session.flush()
     teams = await _teams_of(session, match)
+    if (match.scheduled_at, match.field_id, match.location, match.status) != before:
+        await push_events.match_changed(session, league, match, teams, user)
     return match_out(match, teams, await field_names(session, [match]))
 
 
@@ -465,7 +472,9 @@ async def submit_result(session: AsyncSession, match_id: uuid.UUID, user: User, 
         knockout=match.stage is MatchStage.KNOCKOUT,
     )
     outcome = rules.evaluate(rules.parse_settings(league.settings), data, ctx)
-    return await _apply(session, match, outcome, following)
+    result = await _apply(session, match, outcome, following)
+    await push_events.match_result(session, league, match, await _teams_of(session, match), user)
+    return result
 
 
 async def record_walkover(session: AsyncSession, match_id: uuid.UUID, user: User, data: WalkoverIn) -> MatchOut:
@@ -473,11 +482,13 @@ async def record_walkover(session: AsyncSession, match_id: uuid.UUID, user: User
     following = await _check_result_allowed(session, match)
     rules = get_rules(league.sport)
     outcome = rules.walkover(rules.parse_settings(league.settings), data.winner)
-    return await _apply(session, match, outcome, following)
+    result = await _apply(session, match, outcome, following)
+    await push_events.match_result(session, league, match, await _teams_of(session, match), user)
+    return result
 
 
 async def clear_result(session: AsyncSession, match_id: uuid.UUID, user: User) -> MatchOut:
-    _, match = await get_organized_match(session, match_id, user)
+    league, match = await get_organized_match(session, match_id, user)
     if match.status is not MatchStatus.COMPLETED:
         raise Conflict("This match has no result", code="no_result")
     following = await _check_result_allowed(session, match)
@@ -492,5 +503,6 @@ async def clear_result(session: AsyncSession, match_id: uuid.UUID, user: User) -
     if following is not None and match.next_slot in ("home", "away"):
         setattr(following, f"{match.next_slot}_team_id", None)
     await session.flush()
+    await push_events.result_cleared(session, league, match)
     teams = await _teams_of(session, match)
     return match_out(match, teams, await field_names(session, [match]))

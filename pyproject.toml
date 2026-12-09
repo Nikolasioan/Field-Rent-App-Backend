@@ -45,6 +45,8 @@ ignore = ["B008", "S101", "RUF012", "RUF001", "RUF002", "RUF003"]
 "app/modules/legal/documents.py" = ["E501"]
 "app/modules/legal/render.py" = ["E501"]
 "app/modules/auth/emails.py" = ["E501"]
+# Notification wording: sentences read better unwrapped.
+"app/modules/notifications/messages.py" = ["E501"]
 
 [tool.mypy]
 python_version = "3.12"

@@ -1,9 +1,10 @@
 import uuid
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Query, UploadFile, status
+from fastapi import APIRouter, Depends, Query, UploadFile, status
 
 from app.api.deps import CurrentOwner, OptionalUser, Pagination, SessionDep, VerifiedOwner
+from app.core.integrity import RequireIntegrity
 from app.core.schemas import Page
 from app.modules.companies import service
 from app.modules.companies.schemas import (
@@ -60,7 +61,12 @@ async def my_companies(owner: CurrentOwner, session: SessionDep) -> list[OwnerCo
     return await service.list_owned_companies(session, owner)
 
 
-@owner_router.post("", response_model=OwnerCompanyOut, status_code=status.HTTP_201_CREATED)
+@owner_router.post(
+    "",
+    response_model=OwnerCompanyOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(RequireIntegrity("create_venue"))],
+)
 async def create_company(data: CompanyCreate, owner: VerifiedOwner, session: SessionDep) -> OwnerCompanyOut:
     return await service.create_company(session, owner, data)
 

@@ -1,4 +1,5 @@
-"""Booking emails to both parties (queued; sent only after the transaction commits)."""
+"""Booking emails and push notifications to both parties (queued; sent only after the transaction
+commits)."""
 
 import uuid
 from zoneinfo import ZoneInfo
@@ -10,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from app.core.email import queue_email
 from app.modules.bookings.models import Booking, CancelledBy
 from app.modules.companies.models import Company
+from app.modules.notifications import events as push_events
 from app.modules.users.models import User
 
 
@@ -64,6 +66,7 @@ async def booking_confirmed_emails(session: AsyncSession, booking_id: uuid.UUID)
             f"Customer: {customer}\nPrice: {_price(booking)} ({payment})\n"
             + (f"Notes: {booking.notes}\n" if booking.notes else ""),
         )
+    await push_events.booking_confirmed(session, booking)
 
 
 async def booking_cancelled_emails(session: AsyncSession, booking_id: uuid.UUID) -> None:
@@ -89,3 +92,4 @@ async def booking_cancelled_emails(session: AsyncSession, booking_id: uuid.UUID)
             f"{booking.customer_name} cancelled booking {booking.reference} "
             f"({booking.field.name}, {_when(booking)}).{reason}\nThe slot is available again.",
         )
+    await push_events.booking_cancelled(session, booking)

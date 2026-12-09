@@ -1,5 +1,5 @@
-"""Periodic maintenance: release slots held by payments that were never completed, and purge
-expired sign-in credentials."""
+"""Periodic background work: release slots held by payments that were never completed, queue and
+deliver notifications (reminders, review prompts, batched and deferred pushes) and housekeeping."""
 
 import asyncio
 import logging
@@ -46,6 +46,8 @@ async def expire_stale_holds() -> int:
 
 async def run_periodically(interval_seconds: int = 60) -> None:
     from app.modules.auth.jobs import purge_expired_credentials
+    from app.modules.notifications.dispatcher import dispatch_due, purge_old_notifications
+    from app.modules.notifications.scheduler import run_scheduled
 
     runs = 0
     while True:
@@ -55,6 +57,11 @@ async def run_periodically(interval_seconds: int = 60) -> None:
                 logger.info("Expired %d unpaid booking holds", expired)
         except Exception:
             logger.exception("Hold expiry job failed")
+        try:
+            await run_scheduled()
+            await dispatch_due()
+        except Exception:
+            logger.exception("Notification job failed")
         if runs % 60 == 0:  # about hourly
             try:
                 purged = await purge_expired_credentials()
@@ -62,5 +69,9 @@ async def run_periodically(interval_seconds: int = 60) -> None:
                     logger.info("Purged %d expired tokens and codes", purged)
             except Exception:
                 logger.exception("Credential purge job failed")
+            try:
+                await purge_old_notifications()
+            except Exception:
+                logger.exception("Notification purge job failed")
         runs += 1
         await asyncio.sleep(interval_seconds)

@@ -10,6 +10,7 @@ from app.core.schemas import Page, PageParams
 from app.core.time import utcnow
 from app.modules.bookings.models import Booking, BookingStatus
 from app.modules.companies.models import Company
+from app.modules.notifications import events as push_events
 from app.modules.reviews.models import Review
 from app.modules.reviews.schemas import ReviewIn, ReviewOut, ReviewSort, ReviewSummaryOut
 from app.modules.users.models import User, UserRole
@@ -99,6 +100,8 @@ async def upsert_my_review(session: AsyncSession, company_id: uuid.UUID, user: U
     if review is None:
         review = Review(company_id=company_id, user_id=user.id, rating=data.rating, comment=data.comment)
         session.add(review)
+        await session.flush()
+        await push_events.review_posted(session, review, company, display_name(user.full_name))
     else:
         review.rating = data.rating
         review.comment = data.comment
@@ -130,9 +133,14 @@ async def reply(session: AsyncSession, review_id: uuid.UUID, owner: User, text: 
     if row is None:
         raise NotFound("Review not found")
     review, author = row
+    had_reply = review.owner_reply is not None
     review.owner_reply = text
     review.owner_replied_at = utcnow() if text else None
     await session.flush()
+    if text and not had_reply and review.user_id != owner.id:
+        company = await session.get(Company, review.company_id)
+        assert company is not None
+        await push_events.review_replied(session, review, company)
     await session.refresh(review)
     return _out(review, author, owner)
 
