@@ -29,12 +29,21 @@ def _token() -> str:
     return "fcm_" + secrets.token_urlsafe(48)
 
 
-async def add_device(client: AsyncClient, account: dict[str, Any], *, quiet: bool = False) -> str:
+def midday_zone() -> str:
+    """A time zone where it is midday right now, so daytime-only messages can be sent whenever tests run."""
+    offset = 12 - datetime.now(UTC).hour
+    return f"Etc/GMT{-offset:+d}"  # POSIX sign: Etc/GMT-2 is UTC+2
+
+
+async def add_device(
+    client: AsyncClient, account: dict[str, Any], *, quiet: bool = False, daytime: bool = False
+) -> str:
+    """Registers a phone in Athens, or with [daytime] in a zone where it is midday now."""
     token = _token()
     resp = await client.put(
         f"{API}/me/push-devices",
         headers=account["headers"],
-        json={"token": token, "app_version": "1.0.0", "timezone": "Europe/Athens"},
+        json={"token": token, "app_version": "1.0.0", "timezone": midday_zone() if daytime else "Europe/Athens"},
     )
     assert resp.status_code == 204, resp.text
     if not quiet:  # tests must not depend on the time of day they run at
@@ -342,11 +351,10 @@ async def test_review_prompt_after_the_game_once_per_venue(client: AsyncClient) 
     player = await register(client)
     token = await add_device(client, player)
     # Review prompts only arrive in the daytime: use a time zone where it is midday now.
-    offset = 12 - datetime.now(UTC).hour
     resp = await client.put(
         f"{API}/me/push-devices",
         headers=player["headers"],
-        json={"token": token, "timezone": f"Etc/GMT{-offset:+d}"},
+        json={"token": token, "timezone": midday_zone()},
     )
     assert resp.status_code == 204
     first, second = await book(client, venue, player, 10), await book(client, venue, player, 12)
@@ -371,7 +379,7 @@ async def test_review_prompt_after_the_game_once_per_venue(client: AsyncClient) 
 async def test_follow_league_results_are_batched(client: AsyncClient) -> None:
     org = await register(client)
     fan = await register(client)
-    token = await add_device(client, fan)
+    token = await add_device(client, fan, daytime=True)  # league news is sent in the daytime only
     league = await make_league(client, org["headers"])
     resp = await client.put(f"{API}/leagues/{league['id']}/follow", headers=fan["headers"])
     assert resp.status_code == 204
@@ -407,7 +415,7 @@ async def test_follow_league_results_are_batched(client: AsyncClient) -> None:
 async def test_team_followers_get_match_day_reminders(client: AsyncClient) -> None:
     org = await register(client)
     fan = await register(client)
-    token = await add_device(client, fan)
+    token = await add_device(client, fan, daytime=True)  # league news is sent in the daytime only
     league = await make_league(client, org["headers"], teams=2)
     team = league["team_list"][0]
     resp = await client.put(f"{API}/league-teams/{team['id']}/follow", headers=fan["headers"])
