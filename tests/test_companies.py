@@ -172,3 +172,13 @@ async def test_from_price_includes_cheaper_opening_hours(client: AsyncClient):
     resp = await client.post(f"{API}/owner/fields/{field_id}/rules", headers=venue["h"], json=ended)
     assert resp.status_code == 201, resp.text
     assert await from_price() == 4000
+
+
+def test_sports_are_listed_main_sport_first() -> None:
+    from app.modules.companies.service import sports_by_use
+    from app.modules.fields.models import Sport
+
+    padel_club = [Sport.TENNIS, Sport.PADEL, Sport.PADEL, Sport.PADEL]
+    assert sports_by_use(padel_club) == [Sport.PADEL, Sport.TENNIS]
+    assert sports_by_use([Sport.BASKETBALL, Sport.FOOTBALL]) == [Sport.FOOTBALL, Sport.BASKETBALL]  # tie: usual order
+    assert sports_by_use([]) == []

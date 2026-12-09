@@ -1,9 +1,10 @@
 import uuid
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Iterable, Sequence
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import Select, and_, distinct, func, literal, or_, select
+from sqlalchemy import Select, and_, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -76,7 +77,7 @@ async def search_companies(
     fields_agg = (
         select(
             Field.company_id.label("company_id"),
-            func.array_agg(distinct(Field.sport)).label("sports"),
+            func.array_agg(Field.sport).label("sports"),  # one per field: ordered by use below
             func.min(
                 func.least(Field.base_price_cents, func.coalesce(rule_prices.c.min_rule_price, Field.base_price_cents))
             ).label("min_price"),
@@ -250,6 +251,13 @@ async def _favorite_ids(session: AsyncSession, user: User | None, ids: Sequence[
     return set(rows.all())
 
 
+def sports_by_use(sports: Iterable[Sport]) -> list[Sport]:
+    """Each sport once, the venue's main sport (most fields) first; ties in the usual sport order."""
+    counts = Counter(sports)
+    order = list(Sport)
+    return sorted(counts, key=lambda sport: (-counts[sport], order.index(sport)))
+
+
 def _summary(
     company: Company, sports: list[str] | None, min_price: int | None, distance: float | None, is_favorite: bool
 ) -> CompanySummaryOut:
@@ -262,7 +270,7 @@ def _summary(
         cover_url=media_url(company.cover_path),
         rating_avg=float(company.rating_avg),
         rating_count=company.rating_count,
-        sports=sorted(Sport(s) for s in (sports or [])),
+        sports=sports_by_use(Sport(s) for s in (sports or [])),
         min_price_cents=min_price,
         currency=get_settings().currency,
         latitude=company.latitude,
@@ -287,7 +295,7 @@ def _detail[T: CompanyDetailOut](
             None,
             is_favorite,
         ).model_dump(),
-        "sports": sorted({f.sport for f in active}),
+        "sports": sports_by_use(f.sport for f in active),
         "description": company.description,
         "postal_code": company.postal_code,
         "country": company.country,
