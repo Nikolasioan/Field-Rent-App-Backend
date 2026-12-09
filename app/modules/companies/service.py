@@ -10,6 +10,7 @@ from sqlalchemy.orm import selectinload
 from app.core.config import get_settings
 from app.core.errors import NotFound, ValidationFailed
 from app.core.schemas import Page, PageParams
+from app.modules.companies.geo import distance_km, within_radius
 from app.modules.companies.models import Company
 from app.modules.companies.schemas import (
     CompanyContactOut,
@@ -23,6 +24,9 @@ from app.modules.favorites.models import Favorite
 from app.modules.fields.models import Field, Sport
 from app.modules.fields.service import field_out
 from app.modules.media.storage import delete_image, media_url
+from app.modules.recommendations.activity import record_view
+from app.modules.recommendations.profile import build_profile
+from app.modules.recommendations.ranking import Origin, Ranking
 from app.modules.users.models import User, UserRole
 
 
@@ -36,14 +40,6 @@ class CompanySort(StrEnum):
 
 def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def _distance_km(lat: float, lng: float) -> Any:
-    """Great-circle distance (haversine via spherical law of cosines), in km."""
-    rlat, rlng = func.radians(literal(lat)), func.radians(literal(lng))
-    clat, clng = func.radians(Company.latitude), func.radians(Company.longitude)
-    cos_angle = func.cos(rlat) * func.cos(clat) * func.cos(clng - rlng) + func.sin(rlat) * func.sin(clat)
-    return 6371.0 * func.acos(func.least(1.0, func.greatest(-1.0, cos_angle)))
 
 
 async def search_companies(
@@ -75,7 +71,7 @@ async def search_companies(
     agg = fields_agg.subquery()
 
     has_location = lat is not None and lng is not None
-    distance = _distance_km(lat, lng).label("distance_km") if has_location else literal(None).label("distance_km")  # type: ignore[arg-type]
+    distance = distance_km(lat, lng).label("distance_km") if has_location else literal(None).label("distance_km")  # type: ignore[arg-type]
 
     stmt: Select[Any] = (
         select(Company, agg.c.sports, agg.c.min_price, distance)
@@ -98,10 +94,11 @@ async def search_companies(
     if min_rating is not None:
         stmt = stmt.where(Company.rating_avg >= min_rating)
     if has_location and radius_km is not None:
-        stmt = stmt.where(Company.latitude.is_not(None), _distance_km(lat, lng) <= radius_km)  # type: ignore[arg-type]
+        stmt = stmt.where(within_radius(lat, lng, radius_km))  # type: ignore[arg-type]
 
     total = await session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
 
+    ranking: Ranking | None = None
     if sort == CompanySort.DISTANCE and has_location:
         order = [distance.asc().nulls_last()]
     elif sort == CompanySort.RATING:
@@ -111,19 +108,31 @@ async def search_companies(
     elif sort == CompanySort.NAME:
         order = [Company.name.asc()]
     else:
-        # Bayesian-ish ranking: well-rated places with more reviews first, then closest.
-        score = (Company.rating_avg * Company.rating_count + 3.5 * 5) / (Company.rating_count + 5)
-        order = [score.desc()]
+        profile = await build_profile(session, user)
+        origin: Origin | None = None
+        proximity_distance: Any = distance
         if has_location:
-            order.append(distance.asc().nulls_last())
+            origin = Origin(lat, lng, live=True)  # type: ignore[arg-type]
+        elif profile.home is not None:
+            origin = Origin(*profile.home, live=False)
+            proximity_distance = distance_km(*profile.home)
+        ranking = Ranking(profile, origin)
+        stmt, score = ranking.apply(stmt, sports=agg.c.sports, min_price=agg.c.min_price, distance=proximity_distance)
+        order = [score.desc(), Company.rating_count.desc()]
     stmt = stmt.order_by(*order, Company.id).offset(page.offset).limit(page.page_size)
 
     rows = (await session.execute(stmt)).all()
     favorite_ids = await _favorite_ids(session, user, [row[0].id for row in rows])
-    items = [
-        _summary(company, sports, min_price, dist, company.id in favorite_ids)
-        for company, sports, min_price, dist in rows
-    ]
+    items: list[CompanySummaryOut] = []
+    for row in rows:
+        company, sports, min_price, dist = row[:4]
+        item = _summary(company, sports, min_price, dist, company.id in favorite_ids)
+        if ranking is not None:
+            factors = {
+                key.removeprefix("rec_"): float(value) for key, value in row._mapping.items() if key.startswith("rec_")
+            }
+            item.recommendation = ranking.reason(company, item.sports, factors, sport_filter=sport)
+        items.append(item)
     return Page(items=items, total=total, page=page.page, page_size=page.page_size)
 
 
@@ -135,6 +144,8 @@ async def get_public_company(session: AsyncSession, company_id: uuid.UUID, user:
     )
     if company is None:
         raise NotFound("Company not found")
+    if user is not None and user.id != company.owner_id:
+        await record_view(session, user, company.id)
     favorites = await _favorite_ids(session, user, [company.id])
     return _detail(company, CompanyDetailOut, active_fields_only=True, is_favorite=company.id in favorites)
 

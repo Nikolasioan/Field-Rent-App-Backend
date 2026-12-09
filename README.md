@@ -13,7 +13,15 @@ manage their fields, opening hours and bookings in the same app.
 ## What it does
 
 **Players** (guests can browse without an account)
-- Explore venues: search, sport filter, "near me", sort by distance, rating or price, favorites.
+- Explore venues: search, sport filter, sort by distance, rating or price, favorites.
+- "Near me" shows only venues within a radius the person picks (2, 5, 10, 25 or 50 km, 10 km by
+  default), closest first, with a one-tap "widen the search" when nothing is close.
+- A personal "Recommended" order that learns from each person's own activity: the sports they book
+  and follow, venues they book, favourite, rate well or open, the days, hours and prices they usually
+  book and the area they play in. Each card says why ("You played here", "Because you play padel",
+  "Open at your usual times", "Near you"). New accounts and guests get a quality, popularity and
+  distance ranking, and personal factors fade in as history grows. Badly rated venues sink. People can
+  turn it off in their profile, which also erases the browsing history it kept (page views, 180 days).
 - Venue page: photos, fields (surface, indoor or outdoor, floodlights, players per side), amenities,
   cancellation policy, contact (call, email, website, directions) and Google-style ratings.
 - Pick a day and time on a 3-week calendar, book one or more consecutive slots, pay by card in the

@@ -48,6 +48,7 @@ async def run_periodically(interval_seconds: int = 60) -> None:
     from app.modules.auth.jobs import purge_expired_credentials
     from app.modules.notifications.dispatcher import dispatch_due, purge_old_notifications
     from app.modules.notifications.scheduler import run_scheduled
+    from app.modules.recommendations.activity import purge_old_views
 
     runs = 0
     while True:
@@ -73,5 +74,9 @@ async def run_periodically(interval_seconds: int = 60) -> None:
                 await purge_old_notifications()
             except Exception:
                 logger.exception("Notification purge job failed")
+            try:
+                await purge_old_views()
+            except Exception:
+                logger.exception("Venue view purge job failed")
         runs += 1
         await asyncio.sleep(interval_seconds)

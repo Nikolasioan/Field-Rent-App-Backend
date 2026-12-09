@@ -15,6 +15,7 @@ from app.modules.bookings.models import Booking, BookingStatus
 from app.modules.companies.models import Company
 from app.modules.favorites.models import Favorite
 from app.modules.notifications.service import forget_user as forget_notifications
+from app.modules.recommendations.activity import forget_activity
 from app.modules.reviews.models import Review
 from app.modules.reviews.service import recompute_rating
 from app.modules.users.models import User
@@ -25,8 +26,12 @@ async def update_me(session: AsyncSession, user: User, data: UpdateMeRequest) ->
     changes = data.model_dump(exclude_unset=True)
     if "full_name" in changes and changes["full_name"] is None:
         raise ValidationFailed("Name cannot be empty", code="required_field")
+    if "personalization_enabled" in changes and changes["personalization_enabled"] is None:
+        raise ValidationFailed("'personalization_enabled' cannot be empty", code="required_field")
     for key, value in changes.items():
         setattr(user, key, value)
+    if changes.get("personalization_enabled") is False:
+        await forget_activity(session, user.id)  # turning it off also erases what was learned
     await session.flush()
     return UserOut.model_validate(user)
 
@@ -67,6 +72,7 @@ async def delete_account(session: AsyncSession, user: User, password: str | None
     for company_id in reviewed:
         await recompute_rating(session, company_id)
     await session.execute(delete(Favorite).where(Favorite.user_id == user.id))
+    await forget_activity(session, user.id)
     bookings = (await session.scalars(select(Booking).where(Booking.user_id == user.id))).all()
     for booking in bookings:
         booking.customer_name = "Deleted user"
