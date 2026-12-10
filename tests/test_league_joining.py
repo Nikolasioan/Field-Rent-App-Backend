@@ -483,3 +483,72 @@ async def test_league_without_main_offers_longest_serving_coordinator(client: As
     assert (await client.get(f"{API}/league-invites", headers=later["headers"])).json() == []
     await accept_role(client, first)
     assert (await client.get(f"{API}/leagues/{lid}", headers=first["headers"])).json()["my_role"] == "main"
+
+
+async def test_role_and_removal_notifications(client: AsyncClient) -> None:
+    main = await register(client)
+    h = main["headers"]
+    other_main = await register(client)
+    coach = await register(client)
+    member = await register(client)
+    league = await make_league(client, h, teams=2, is_public=False)
+    lid = league["id"]
+    for person, role in ((other_main, "main"), (coach, "coordinator"), (member, "member")):
+        await client.post(f"{API}/leagues/{lid}/invites", headers=h, json={"email": person["email"], "role": role})
+        await accept_role(client, person)
+
+    # New coordinators reach the main coordinators as one grouped notice; a new member stays quiet.
+    grouped = await notifications_of(main["user"]["id"], "league_coordinators")
+    assert len(grouped) == 1
+    assert [(i["name"], i["change"], i["role"]) for i in grouped[0].data["items"]] == [
+        (other_main["user"]["full_name"], "joined", "main"),
+        (coach["user"]["full_name"], "joined", "coordinator"),
+    ]
+    assert not await notifications_of(coach["user"]["id"], "league_coordinators")  # not a main coordinator
+
+    # A coordinator stepping down joins the same notice, replacing their earlier line.
+    resp = await client.patch(
+        f"{API}/leagues/{lid}/members/{coach['user']['id']}", headers=coach["headers"], json={"role": "member"}
+    )
+    assert resp.status_code == 204
+    items = (await notifications_of(main["user"]["id"], "league_coordinators"))[0].data["items"]
+    assert (coach["user"]["full_name"], "stepped_down", "member") in [
+        (i["name"], i["change"], i["role"]) for i in items
+    ]
+    assert len(items) == 2
+
+    # Losing a coordinator role, or being taken out, tells the person.
+    await client.post(
+        f"{API}/leagues/{lid}/invites", headers=h, json={"user_id": coach["user"]["id"], "role": "coordinator"}
+    )
+    await accept_role(client, coach)
+    await client.patch(f"{API}/leagues/{lid}/members/{coach['user']['id']}", headers=h, json={"role": "member"})
+    removed_role = await notifications_of(coach["user"]["id"], "league_role_removed")
+    assert removed_role and removed_role[0].data["by"] == main["user"]["full_name"]
+    await client.delete(f"{API}/leagues/{lid}/members/{member['user']['id']}", headers=h)
+    removed = await notifications_of(member["user"]["id"], "league_removed")
+    assert removed and removed[0].data == {"league_id": lid, "league": "Sunday League", "public": False}
+
+    # Members leaving or declining stay quiet; nobody is told when the coach (now a member) leaves.
+    before = len((await notifications_of(main["user"]["id"], "league_coordinators"))[0].data["items"])
+    await client.delete(f"{API}/leagues/{lid}/membership", headers=coach["headers"])
+    after = (await notifications_of(main["user"]["id"], "league_coordinators"))[0].data["items"]
+    assert len(after) == before and after[-1]["change"] != "left"
+
+
+async def test_removal_notice_dropped_when_back_in_league(client: AsyncClient) -> None:
+    from app.modules.notifications import freshness
+
+    main = await register(client)
+    h = main["headers"]
+    member = await register(client)
+    league = await make_league(client, h, teams=2, is_public=False)
+    lid = league["id"]
+    await client.post(f"{API}/leagues/{lid}/invites", headers=h, json={"email": member["email"]})
+    await accept_role(client, member)
+    await client.delete(f"{API}/leagues/{lid}/members/{member['user']['id']}", headers=h)
+    await client.post(f"{API}/leagues/{lid}/invites", headers=h, json={"email": member["email"]})
+    await accept_role(client, member)
+    notice = (await notifications_of(member["user"]["id"], "league_removed"))[0]
+    async with SessionFactory() as session:
+        assert await freshness.refresh(session, notice) is None

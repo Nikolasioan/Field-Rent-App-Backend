@@ -185,6 +185,25 @@ async def _join_requests(session: AsyncSession, n: Notification) -> Data | None:
     return {**n.data, "items": kept} if kept else None
 
 
+async def _still_removed(session: AsyncSession, n: Notification) -> Data | None:
+    """Not if they're back in the league by now."""
+    from app.modules.leagues.models import LeagueMember
+
+    league_id = _id(n.data.get("league_id"))
+    if league_id is None or await session.get(LeagueMember, (league_id, n.user_id)) is not None:
+        return None
+    return n.data
+
+
+async def _still_member_only(session: AsyncSession, n: Notification) -> Data | None:
+    """Not if they've been made a coordinator again, or are no longer in the league at all."""
+    from app.modules.leagues.models import LeagueMember, LeagueRole
+
+    league_id = _id(n.data.get("league_id"))
+    membership = await session.get(LeagueMember, (league_id, n.user_id)) if league_id else None
+    return n.data if membership is not None and membership.role is LeagueRole.MEMBER else None
+
+
 _CHECKS: dict[T, Check] = {
     T.BOOKING_CONFIRMED: _booking_still_on,
     T.BOOKING_REMINDER_DAY: _booking_still_on,
@@ -199,6 +218,9 @@ _CHECKS: dict[T, Check] = {
     T.MATCH_RESULTS: _match_results,
     T.LEAGUE_INVITE: _invite_open,
     T.LEAGUE_JOIN_REQUEST: _join_requests,
+    T.LEAGUE_REMOVED: _still_removed,
+    T.LEAGUE_ROLE_REMOVED: _still_member_only,
+    T.LEAGUE_COORDINATORS: _league_exists,
 }
 
 

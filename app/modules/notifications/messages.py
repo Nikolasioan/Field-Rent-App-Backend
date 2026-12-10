@@ -284,6 +284,63 @@ def _league_coordinator_left(d: dict[str, Any], lc: Locale, now: datetime) -> tu
     return f"{d['league']}: a main coordinator left", f"{d['name']} deleted their account."
 
 
+def _league_removed(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    if lc == "el":
+        body = (
+            "Μπορείς ακόμη να το βρεις και να το παρακολουθείς από την Ανακάλυψη."
+            if d.get("public")
+            else "Δεν θα το βλέπεις πλέον, εκτός αν σε προσκαλέσουν ξανά."
+        )
+        return f"Αφαιρέθηκες από το {d['league']}", body
+    body = (
+        "You can still find it and follow it in Discover."
+        if d.get("public")
+        else "You won't see it any more unless you're invited again."
+    )
+    return f"You were removed from {d['league']}", body
+
+
+def _league_role_removed(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    if lc == "el":
+        return (
+            f"Δεν είσαι πλέον συντονιστής στο {d['league']}",
+            f"{d['by']} σε έκανε απλό μέλος. Βλέπεις ακόμη το πρωτάθλημα.",
+        )
+    return (
+        f"You're no longer a coordinator of {d['league']}",
+        f"{d['by']} made you a member. You can still see the league.",
+    )
+
+
+_COORDINATOR_CHANGES: dict[str, dict[Locale, str]] = {
+    "joined:coordinator": {"en": "{name} is now a coordinator", "el": "{name}: νέος/νέα συντονιστής"},
+    "joined:main": {"en": "{name} is now a main coordinator", "el": "{name}: νέος/νέα κύριος συντονιστής"},
+    "stepped_down:coordinator": {
+        "en": "{name} stepped down to coordinator",
+        "el": "{name}: παραιτήθηκε σε απλό συντονιστή",
+    },
+    "stepped_down:member": {"en": "{name} stepped down as coordinator", "el": "{name}: παραιτήθηκε από συντονιστής"},
+    "left:main": {"en": "{name} left the league", "el": "{name}: αποχώρησε από το πρωτάθλημα"},
+    "left:coordinator": {"en": "{name} left the league", "el": "{name}: αποχώρησε από το πρωτάθλημα"},
+}
+
+
+def _coordinator_line(item: dict[str, Any], lc: Locale) -> str:
+    key = f"{item.get('change')}:{item.get('role')}"
+    template = _COORDINATOR_CHANGES.get(key, _COORDINATOR_CHANGES["left:coordinator"])[lc]
+    return template.format(name=item.get("name", ""))
+
+
+def _league_coordinators(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    items: list[dict[str, Any]] = d.get("items") or []
+    lines = [_coordinator_line(i, lc) for i in items[:3]]
+    body = " · ".join(lines) + ("…" if len(items) > 3 else "")
+    if len(items) > 1:
+        title = f"{d['league']}: αλλαγές συντονιστών" if lc == "el" else f"{d['league']}: coordinator changes"
+        return title, body
+    return d["league"], body
+
+
 def _league_join_request(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
     items: list[dict[str, Any]] = d["items"]
     if len(items) > 1:
@@ -354,6 +411,9 @@ _RENDERERS: dict[T, Callable[[dict[str, Any], Locale, datetime], tuple[str, str]
     T.LEAGUE_JOIN_REQUEST: _league_join_request,
     T.LEAGUE_JOIN_ANSWERED: _league_join_answered,
     T.LEAGUE_COORDINATOR_LEFT: _league_coordinator_left,
+    T.LEAGUE_REMOVED: _league_removed,
+    T.LEAGUE_ROLE_REMOVED: _league_role_removed,
+    T.LEAGUE_COORDINATORS: _league_coordinators,
     T.NEW_SIGN_IN: _new_sign_in,
     T.SECURITY: _security,
 }
@@ -384,8 +444,13 @@ def link_for(kind: T, d: dict[str, Any]) -> str:
             if len(items) == 1:
                 return f"sportspot://matches/{items[0]['match_id']}"
             return f"sportspot://leagues/{d['league_id']}"
-        case T.LEAGUE_FIXTURES | T.LEAGUE_JOIN_ANSWERED | T.LEAGUE_COORDINATOR_LEFT:
+        case T.LEAGUE_FIXTURES | T.LEAGUE_JOIN_ANSWERED | T.LEAGUE_COORDINATOR_LEFT | T.LEAGUE_ROLE_REMOVED:
             return f"sportspot://leagues/{d['league_id']}"
+        case T.LEAGUE_COORDINATORS:
+            return f"sportspot://leagues/{d['league_id']}/members"
+        case T.LEAGUE_REMOVED:
+            # A private league can't be opened any more: go to the list instead.
+            return f"sportspot://leagues/{d['league_id']}" if d.get("public") else "sportspot://leagues"
         case T.LEAGUE_INVITE:
             return "sportspot://leagues/invitations"
         case T.LEAGUE_JOIN_REQUEST:
