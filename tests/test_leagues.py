@@ -363,8 +363,20 @@ async def test_custom_league_and_access_control(client: AsyncClient) -> None:
     assert resp.status_code == 201
     match = resp.json()
 
-    # Somebody else: reads work (unlisted by link), every write is a 404.
-    assert (await client.get(f"{API}/leagues/{league['id']}", headers=oh)).json()["is_organizer"] is False
+    # Somebody else: a private league doesn't exist for them, not even by direct API calls.
+    reads = [
+        f"/leagues/{league['id']}",
+        f"/leagues/{league['id']}/standings",
+        f"/leagues/{league['id']}/stats",
+        f"/leagues/{league['id']}/matches",
+        f"/league-teams/{t1}",
+        f"/league-matches/{match['id']}",
+    ]
+    for path in reads:
+        assert (await client.get(f"{API}{path}", headers=oh)).status_code == 404, path
+        assert (await client.get(f"{API}{path}")).status_code == 404, path
+    assert (await client.put(f"{API}/leagues/{league['id']}/follow", headers=oh)).status_code == 404
+    assert (await client.put(f"{API}/league-teams/{t1}/follow", headers=oh)).status_code == 404
     writes = [
         ("PATCH", f"/leagues/{league['id']}", {"name": "Hijacked"}),
         ("DELETE", f"/leagues/{league['id']}", None),
@@ -388,6 +400,8 @@ async def test_custom_league_and_access_control(client: AsyncClient) -> None:
     assert league["id"] in [i["id"] for i in mine["items"]]
 
     # Captain phone numbers are only shown to the organizer.
+    await client.patch(f"{API}/leagues/{league['id']}", headers=h, json={"is_public": True})
+    assert (await client.get(f"{API}/leagues/{league['id']}", headers=oh)).json()["is_organizer"] is False
     await client.patch(f"{API}/league-teams/{t1}", headers=h, json={"contact_phone": "+30 690 000 0000"})
     public_team = (await client.get(f"{API}/league-teams/{t1}")).json()
     assert public_team["contact_phone"] is None

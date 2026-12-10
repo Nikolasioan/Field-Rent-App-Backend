@@ -13,9 +13,9 @@ from app.core.time import utcnow
 from app.modules.fields.models import Field
 from app.modules.leagues.access import (
     LeagueContext,
-    get_league,
     get_organized_league,
     get_organized_match,
+    get_visible_league,
     is_organizer,
     load_context,
 )
@@ -78,8 +78,10 @@ def _match_order(match: Match) -> tuple[int, int, datetime, int, str]:
     )
 
 
-async def list_matches(session: AsyncSession, league_id: uuid.UUID, team_id: uuid.UUID | None = None) -> list[MatchOut]:
-    await get_league(session, league_id)
+async def list_matches(
+    session: AsyncSession, league_id: uuid.UUID, user: User | None, team_id: uuid.UUID | None = None
+) -> list[MatchOut]:
+    await get_visible_league(session, league_id, user)
     teams = {t.id: t for t in (await session.scalars(select(Team).where(Team.league_id == league_id))).all()}
     stmt = select(Match).where(Match.league_id == league_id)
     if team_id is not None:
@@ -93,7 +95,10 @@ async def match_detail(session: AsyncSession, match_id: uuid.UUID, user: User | 
     match = await session.get(Match, match_id)
     if match is None:
         raise NotFound("Match not found")
-    league = await get_league(session, match.league_id)
+    try:
+        league = await get_visible_league(session, match.league_id, user)
+    except NotFound:
+        raise NotFound("Match not found") from None
     ctx = await load_context(session, league)
     match = next(m for m in ctx.matches if m.id == match_id)
     teams, players = ctx.team_map, ctx.player_map
@@ -272,7 +277,7 @@ async def generate_schedule(
     session.add_all(matches)
     await session.flush()
     await push_events.fixtures_published(session, league, user)
-    return await list_matches(session, league.id)
+    return await list_matches(session, league.id, user)
 
 
 async def start_knockout(session: AsyncSession, league_id: uuid.UUID, user: User, data: ScheduleIn) -> list[MatchOut]:
@@ -304,7 +309,7 @@ async def start_knockout(session: AsyncSession, league_id: uuid.UUID, user: User
     session.add_all(matches)
     await session.flush()
     await push_events.fixtures_published(session, league, user)
-    return await list_matches(session, league.id)
+    return await list_matches(session, league.id, user)
 
 
 # ---------------------------------------------------------------- manual matches

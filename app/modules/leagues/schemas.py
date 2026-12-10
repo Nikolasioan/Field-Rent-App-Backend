@@ -5,11 +5,11 @@ from datetime import date, datetime, time
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, StringConstraints, field_validator
+from pydantic import EmailStr, Field, StringConstraints, field_validator
 
-from app.core.schemas import LongText, Name, Phone, RequestModel, ResponseModel
+from app.core.schemas import LongText, Name, Phone, RequestModel, ResponseModel, ShortText
 from app.modules.fields.models import Sport
-from app.modules.leagues.models import EventType, LeagueFormat, MatchStage, MatchStatus
+from app.modules.leagues.models import EventType, JoinRequestStatus, LeagueFormat, MatchStage, MatchStatus
 
 ShortName = Annotated[str, StringConstraints(min_length=1, max_length=4, pattern=r"^[A-Za-z0-9Α-Ωα-ω]+$")]
 HexColor = Annotated[str, StringConstraints(pattern=r"^#[0-9A-Fa-f]{6}$")]
@@ -62,6 +62,7 @@ class LeagueUpdate(RequestModel):
     season: Season | None = None
     description: LongText | None = None
     is_public: bool | None = None
+    accepts_requests: bool | None = None
     company_id: uuid.UUID | None = None
     settings: dict[str, Any] | None = None
 
@@ -88,6 +89,7 @@ class LeagueSummaryOut(ResponseModel):
     status: LeagueStatus
     is_public: bool
     is_organizer: bool
+    is_member: bool = False  # joined by invite or with a team; shows under My leagues
     team_count: int
     company: CompanyBrief | None
     created_at: datetime
@@ -107,6 +109,15 @@ class LeagueOut(LeagueSummaryOut):
     can_start_knockout: bool
     knockout_started: bool
     is_following: bool = False  # the signed-in person gets this league's notifications
+    # Joining. accepts_requests: the organizer lets teams ask to join (public leagues only).
+    accepts_requests: bool = False
+    join_closed: Literal["schedule", "full"] | None = None  # why no team can come in right now
+    can_request: bool = False  # this person may send a join request now
+    my_request: "JoinRequestBrief | None" = None  # this person's latest request
+    # Organizer only.
+    pending_requests: int = 0
+    member_count: int = 0
+    invite_code: str | None = None
 
 
 class ScheduleIn(RequestModel):
@@ -145,8 +156,10 @@ class TeamOut(ResponseModel):
     seed: int
     group_label: str | None
     captain_name: str | None
-    contact_phone: str | None = None  # organizer only
+    contact_phone: str | None = None  # organizer and the team's manager only
     player_count: int = 0
+    managed_by_me: bool = False  # the signed-in person brought this team in and keeps its players
+    has_manager: bool = False
 
 
 class PlayerCreate(RequestModel):
@@ -179,6 +192,7 @@ class TeamDetailOut(TeamOut):
     sport: Sport
     timezone: str
     is_organizer: bool
+    can_edit_players: bool = False  # organizer, or the member who manages the team
     players: list[PlayerOut]
     form: list[str]  # last five results, oldest first: W, D or L
     matches: list["MatchOut"]
@@ -381,3 +395,105 @@ class SuspensionOut(ResponseModel):
     player_name: str
     team: TeamBrief
     matches: int
+
+
+# ---------------------------------------------------------------- joining: requests, invites, members
+
+
+class JoinRequestCreate(RequestModel):
+    team_name: TeamName
+    short_name: ShortName | None = None
+    color: HexColor | None = None
+    contact_phone: Phone | None = None
+    message: ShortText | None = None
+    players: list[PlayerCreate] = Field(default_factory=list, max_length=40)
+
+    @field_validator("players")
+    @classmethod
+    def _unique_numbers(cls, value: list[PlayerCreate]) -> list[PlayerCreate]:
+        numbers = [p.number for p in value if p.number is not None]
+        if len(numbers) != len(set(numbers)):
+            raise ValueError("Two players wear the same number")
+        return value
+
+
+class JoinRequestDecline(RequestModel):
+    reason: Annotated[str, StringConstraints(max_length=200)] | None = None
+
+
+class JoinRequestBrief(ResponseModel):
+    id: uuid.UUID
+    status: JoinRequestStatus
+    team_name: str
+    decline_reason: str | None
+    created_at: datetime
+
+
+class JoinRequestOut(JoinRequestBrief):
+    applicant_name: str
+    short_name: str | None
+    color: str | None
+    contact_phone: str | None
+    message: str | None
+    players: list[PlayerCreate]
+
+
+class InviteCreate(RequestModel):
+    email: EmailStr
+
+    @field_validator("email")
+    @classmethod
+    def _lower(cls, value: str) -> str:
+        return value.lower()
+
+
+class InviteOut(ResponseModel):
+    id: uuid.UUID
+    email: str
+    created_at: datetime
+
+
+class MemberOut(ResponseModel):
+    user_id: uuid.UUID
+    name: str
+    teams: list[str]  # teams they manage in this league
+    joined_at: datetime
+
+
+class MembersOut(ResponseModel):
+    members: list[MemberOut]
+    invites: list[InviteOut]  # sent, not answered yet
+    invite_code: str | None
+
+
+class InviteCodeOut(ResponseModel):
+    invite_code: str | None
+
+
+class LeagueInvitationOut(ResponseModel):
+    """An invitation as the invited person sees it, before they can open the league."""
+
+    id: uuid.UUID
+    league_id: uuid.UUID
+    league_name: str
+    season: str | None
+    sport: Sport
+    organizer_name: str
+    team_count: int
+    created_at: datetime
+
+
+class JoinByCodeIn(RequestModel):
+    code: Annotated[str, StringConstraints(min_length=4, max_length=12)]
+
+
+class LeaguePreviewOut(ResponseModel):
+    """What a code opens before joining: enough to recognize the league, nothing more."""
+
+    league_id: uuid.UUID
+    league_name: str
+    season: str | None
+    sport: Sport
+    organizer_name: str
+    team_count: int
+    already_member: bool

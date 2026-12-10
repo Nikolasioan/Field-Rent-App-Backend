@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -55,6 +56,12 @@ class EventType(StrEnum):
     RED_CARD = "red_card"  # straight red; a second yellow is recorded as a second yellow_card
 
 
+class JoinRequestStatus(StrEnum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    DECLINED = "declined"
+
+
 class League(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "leagues"
     __table_args__ = (Index("ix_leagues_public_sport", "is_public", "sport"),)
@@ -69,7 +76,12 @@ class League(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     description: Mapped[str | None] = mapped_column(Text)
     sport: Mapped[Sport] = mapped_column(pg_enum(Sport, "sport"))
     format: Mapped[LeagueFormat] = mapped_column(pg_enum(LeagueFormat, "league_format"))
+    # Public leagues are listed and readable by anyone; private ones only by the organizer and members.
     is_public: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Public leagues: people may ask to join with their team; the organizer approves each request.
+    accepts_requests: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Private leagues: anyone who enters this code joins. Null when the organizer turned it off.
+    invite_code: Mapped[str | None] = mapped_column(String(8), unique=True)
     timezone: Mapped[str] = mapped_column(String(64), default="Europe/Athens")
     # Validated per sport and format by app.modules.leagues.rules (points, sets, periods, cards…).
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
@@ -93,6 +105,10 @@ class Team(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     group_label: Mapped[str | None] = mapped_column(String(2))
     captain_name: Mapped[str | None] = mapped_column(String(100))
     contact_phone: Mapped[str | None] = mapped_column(String(32))
+    # The member who brought the team in through a join request; they keep its players up to date.
+    manager_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
 
     league: Mapped[League] = relationship(back_populates="teams")
     players: Mapped[list["Player"]] = relationship(
@@ -220,3 +236,66 @@ class TeamFollow(Base):
         UUID(as_uuid=True), ForeignKey("league_teams.id", ondelete="CASCADE"), primary_key=True, index=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LeagueMember(Base):
+    """Someone who belongs to a league: they see it under My leagues and, if it is private, may read it."""
+
+    __tablename__ = "league_members"
+
+    league_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("leagues.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LeagueInvite(UUIDPrimaryKeyMixin, Base):
+    """An invitation to a private league, addressed to an email. Whoever confirmed that email may accept it."""
+
+    __tablename__ = "league_invites"
+    __table_args__ = (UniqueConstraint("league_id", "email", name="uq_league_invites_league_email"),)
+
+    league_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("leagues.id", ondelete="CASCADE"))
+    email: Mapped[str] = mapped_column(String(254), index=True)  # always lowercase
+    invited_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class JoinRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A request to enter a public league with a team. Approving it creates the team and its players."""
+
+    __tablename__ = "league_join_requests"
+    __table_args__ = (
+        # One open request per person per league.
+        Index(
+            "uq_league_join_requests_pending",
+            "league_id",
+            "user_id",
+            unique=True,
+            postgresql_where=text("status = 'pending'"),
+        ),
+        Index("ix_league_join_requests_league_status", "league_id", "status"),
+    )
+
+    league_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("leagues.id", ondelete="CASCADE"))
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"))
+    status: Mapped[JoinRequestStatus] = mapped_column(
+        pg_enum(JoinRequestStatus, "join_request_status"), default=JoinRequestStatus.PENDING
+    )
+    team_name: Mapped[str] = mapped_column(String(60))
+    short_name: Mapped[str | None] = mapped_column(String(4))
+    color: Mapped[str | None] = mapped_column(String(7))
+    contact_phone: Mapped[str | None] = mapped_column(String(32))
+    message: Mapped[str | None] = mapped_column(String(300))
+    # [{"name": ..., "number": ..., "position": ...}], validated on the way in.
+    players: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    decline_reason: Mapped[str | None] = mapped_column(String(200))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    team_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("league_teams.id", ondelete="SET NULL")
+    )

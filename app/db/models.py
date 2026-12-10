@@ -8,8 +8,11 @@ from app.modules.companies.models import Company
 from app.modules.favorites.models import Favorite
 from app.modules.fields.models import Field, FieldPhoto
 from app.modules.leagues.models import (
+    JoinRequest,
     League,
     LeagueFollow,
+    LeagueInvite,
+    LeagueMember,
     Match,
     MatchEvent,
     Player,
@@ -32,8 +35,11 @@ __all__ = [
     "Favorite",
     "Field",
     "FieldPhoto",
+    "JoinRequest",
     "League",
     "LeagueFollow",
+    "LeagueInvite",
+    "LeagueMember",
     "Match",
     "MatchEvent",
     "Notification",

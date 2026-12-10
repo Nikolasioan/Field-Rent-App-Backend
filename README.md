@@ -81,6 +81,13 @@ manage their fields, opening hours and bookings in the same app.
   places that qualify from each group.
 - Leaderboards (goals, assists, cards; points, rebounds, assists, steals, blocks per game; volleyball
   points, aces, blocks) and football suspensions from red cards and accumulated yellows.
+- Joining. Public leagues can take join requests: anyone signs up their team (name, colours, players,
+  a phone and a note) and the organizer approves or declines each one, with an optional reason. The
+  switch can change at any time; requests stop by themselves once the fixtures are drawn or the league
+  is full. An approved team is created with its players and its manager keeps the roster up to date.
+  Private leagues are visible only to the organizer and members. Members join by an email invitation or
+  the league's 8-letter invite code (which the organizer can renew or turn off), find the league under
+  My leagues, can leave at any time, and the organizer can remove them at any time.
 
 ## Repository layout
 
@@ -194,7 +201,11 @@ The API assumes every request may be hand-crafted (curl, scripts), not sent by t
 - **Abuse limits**: Redis rate limits per IP and per account on login, registration, social sign-in, codes, reset, booking
   and reviews; caps on pending and upcoming bookings per player; idempotency keys on booking creation.
 - **Leagues**: only the organizer can change a league, its teams, players or results (`404` for anyone
-  else); results are validated against the sport's rules and the teams' own rosters, so nobody can
+  else; a team's manager may change only its players). Private leagues, their tables, matches and teams
+  answer `404` to everyone but the organizer and members, on every endpoint; turning a league private
+  or removing a member also stops their notifications. Invitations never reveal whether an email has an
+  account, are only shown to a confirmed address, and invite codes are rate limited against guessing;
+  results are validated against the sport's rules and the teams' own rosters, so nobody can
   post impossible scores or stats for players of another team. Captains' phone numbers are shown to
   the organizer only.
 - **Play Integrity**: sign-up, sign-in, password reset, booking, reviews and venue creation can
