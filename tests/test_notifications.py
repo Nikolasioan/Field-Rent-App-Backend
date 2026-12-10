@@ -314,6 +314,31 @@ async def test_a_busy_evening_is_one_push_then_a_summary(client: AsyncClient) ->
     assert len(inbox["items"]) == 2
 
 
+async def test_a_booking_while_the_last_push_is_still_sending_waits_for_the_window(client: AsyncClient) -> None:
+    venue = await setup_venue(client)
+    await add_device(client, venue["owner"])
+    await book(client, venue, await register(client), 10)
+    await wait_for_after_commit_tasks()
+    async with SessionFactory() as session, session.begin():  # a worker has claimed it, not sent it yet
+        await session.execute(
+            update(Notification)
+            .where(
+                Notification.user_id == uuid.UUID(venue["owner"]["user"]["id"]),
+                Notification.status != DeliveryStatus.CANCELLED,
+            )
+            .values(status=DeliveryStatus.SENDING, claimed_at=datetime.now(UTC), delivered_at=None)
+        )
+    await book(client, venue, await register(client), 12)
+    async with SessionFactory() as session:
+        waiting = await session.scalar(
+            select(Notification).where(
+                Notification.user_id == uuid.UUID(venue["owner"]["user"]["id"]),
+                Notification.status == DeliveryStatus.PENDING,
+            )
+        )
+    assert waiting is not None and waiting.deliver_after > datetime.now(UTC) + timedelta(minutes=9)
+
+
 async def test_booking_cancelled_before_the_venue_heard_of_it_is_never_mentioned(client: AsyncClient) -> None:
     venue = await setup_venue(client)
     owner_token = await add_device(client, venue["owner"])

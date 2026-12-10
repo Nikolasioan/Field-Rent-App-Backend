@@ -129,14 +129,19 @@ async def _insert(session: AsyncSession, row: dict[str, Any]) -> bool:
 async def _throttled_time(
     session: AsyncSession, user_id: uuid.UUID, batch_key: str, now: datetime, window_seconds: int
 ) -> datetime:
-    """Now, unless one of the same kind went out within the window: then when the window ends."""
+    """Now, unless one of the same kind went out within the window: then when the window ends.
+
+    One a worker is sending right now counts as gone out (from when it was claimed), or the next
+    one could slip through before the first is marked delivered.
+    """
     window = timedelta(seconds=window_seconds)
+    went_out = func.coalesce(Notification.delivered_at, Notification.claimed_at)
     last = await session.scalar(
-        select(func.max(Notification.delivered_at)).where(
+        select(func.max(went_out)).where(
             Notification.user_id == user_id,
             Notification.batch_key == batch_key,
-            Notification.status.in_(VISIBLE_STATUSES),
-            Notification.delivered_at > now - window,
+            Notification.status.in_((*VISIBLE_STATUSES, DeliveryStatus.SENDING)),
+            went_out > now - window,
         )
     )
     return last + window if last is not None else now
