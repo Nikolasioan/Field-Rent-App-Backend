@@ -80,7 +80,10 @@ class JoinRequestStatus(StrEnum):
 
 class League(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "leagues"
-    __table_args__ = (Index("ix_leagues_public_sport", "is_public", "sport"),)
+    __table_args__ = (
+        Index("ix_leagues_public_sport", "is_public", "sport"),
+        CheckConstraint("max_teams IS NULL OR max_teams BETWEEN 2 AND 32", name="max_teams_range"),
+    )
 
     # Who created the league. Rights come from LeagueMember roles; the league outlives its creator.
     organizer_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -101,6 +104,8 @@ class League(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     accepts_requests: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # Private leagues: anyone who enters this code joins. Null when the organizer turned it off.
     invite_code: Mapped[str | None] = mapped_column(String(8), unique=True)
+    # The organizer's own cap on teams (2 to MAX_TEAMS). Null: only the app-wide limit applies.
+    max_teams: Mapped[int | None] = mapped_column(SmallInteger)
     timezone: Mapped[str] = mapped_column(String(64), default="Europe/Athens")
     # Validated per sport and format by app.modules.leagues.rules (points, sets, periods, cards…).
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)

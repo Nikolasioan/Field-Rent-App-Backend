@@ -77,7 +77,9 @@ async def _lock_field(session: AsyncSession, field_id: uuid.UUID) -> Field:
         .options(selectinload(Field.company))
         .with_for_update(of=Field)
     )
-    if field is None:
+    # The venue is loaded by a second statement, after the lock: a venue closed while this request
+    # waited for the field is seen here even though the first statement matched it as open.
+    if field is None or not field.company.is_active:
         raise NotFound("Field not found")
     return field
 
@@ -385,6 +387,51 @@ async def _cancel(session: AsyncSession, booking: Booking, by: CancelledBy, reas
     await payments.settle_cancellation(session, booking)
     await session.flush()
     await booking_cancelled_emails(session, booking.id)
+
+
+# --- Closing a venue or a field ------------------------------------------------------------------
+
+
+async def upcoming_bookings(
+    session: AsyncSession, *, company_id: uuid.UUID | None = None, field_id: uuid.UUID | None = None
+) -> list[Booking]:
+    """Bookings still to be played at a venue or on a field, locked. Lapsed payment holds don't count."""
+    now = utcnow()
+    stmt = select(Booking).where(Booking.status.in_(ACTIVE_BOOKING_STATUSES), Booking.end_at > now)
+    if company_id is not None:
+        stmt = stmt.where(Booking.company_id == company_id)
+    if field_id is not None:
+        stmt = stmt.where(Booking.field_id == field_id)
+    rows = (await session.scalars(_with_relations(stmt).order_by(Booking.start_at).with_for_update(of=Booking))).all()
+    return [
+        b
+        for b in rows
+        if not (b.status == BookingStatus.PENDING_PAYMENT and b.hold_expires_at and b.hold_expires_at <= now)
+    ]
+
+
+async def release_for_closure(
+    session: AsyncSession,
+    *,
+    company_id: uuid.UUID | None = None,
+    field_id: uuid.UUID | None = None,
+    cancel: bool,
+    reason: str | None,
+) -> int:
+    """Before a venue or field goes off the app: refuse while bookings are ahead, unless the owner
+    chose to cancel them. Each is then cancelled by the venue: refunded in full, the player told."""
+    bookings = await upcoming_bookings(session, company_id=company_id, field_id=field_id)
+    if not bookings:
+        return 0
+    if not cancel:
+        raise Conflict(
+            f"There are {len(bookings)} upcoming bookings. Cancel them first, or let the app cancel and refund them.",
+            code="has_upcoming_bookings",
+            details={"count": len(bookings)},
+        )
+    for booking in bookings:
+        await _cancel(session, booking, CancelledBy.COMPANY, reason)
+    return len(bookings)
 
 
 async def mark_paid(session: AsyncSession, owner: User, booking_id: uuid.UUID, paid: bool) -> OwnerBookingOut:

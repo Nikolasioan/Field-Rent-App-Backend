@@ -67,12 +67,13 @@ from app.modules.leagues.schemas import (
     TeamOut,
     TeamUpdate,
 )
+from app.modules.leagues.share import share_url
 from app.modules.leagues.standings import build_table, team_form
 from app.modules.leagues.statistics import leaders, player_totals, suspensions
 from app.modules.users.models import User, UserRole
 
 MAX_LEAGUES_PER_ORGANIZER = 30
-MAX_TEAMS = 32
+MAX_TEAMS = 32  # app-wide ceiling; organizers may set a lower cap (League.max_teams)
 MAX_PLAYERS_PER_TEAM = 40
 
 
@@ -125,6 +126,7 @@ def _summary(row: Any, role: LeagueRole | None) -> LeagueSummaryOut:
         is_member=role is not None,
         my_role=role,
         team_count=row.teams,
+        max_teams=league.max_teams,
         company=_company_brief(row.Company),
         created_at=league.created_at,
     )
@@ -138,14 +140,21 @@ async def list_leagues(
     sport: Sport | None = None,
     query: str | None = None,
     mine: bool = False,
+    following: bool = False,
     company_id: uuid.UUID | None = None,
 ) -> Page[LeagueSummaryOut]:
     conditions: list[Any] = []
+    if (mine or following) and user is None:
+        return Page(items=[], total=0, page=page.page, page_size=page.page_size)
     if mine:
-        if user is None:
-            return Page(items=[], total=0, page=page.page, page_size=page.page_size)
+        assert user is not None
         # Leagues they organize and leagues they joined (invited, or their team was accepted).
         conditions.append(League.id.in_(_member_leagues(user)))
+    elif following:
+        assert user is not None
+        # Leagues they follow, or where they follow a team; private ones only while they still belong.
+        conditions.append(_followed_leagues(user))
+        conditions.append(or_(League.is_public.is_(True), League.id.in_(_member_leagues(user))))
     else:
         conditions.append(League.is_public.is_(True))
     if sport is not None:
@@ -188,6 +197,15 @@ def _member_leagues(user: User) -> Select[Any]:
     return select(LeagueMember.league_id).where(LeagueMember.user_id == user.id)
 
 
+def _followed_leagues(user: User) -> Any:
+    """Leagues someone follows, directly or through one of their teams."""
+    by_team = select(Team.league_id).join(TeamFollow, TeamFollow.team_id == Team.id)
+    return or_(
+        League.id.in_(select(LeagueFollow.league_id).where(LeagueFollow.user_id == user.id)),
+        League.id.in_(by_team.where(TeamFollow.user_id == user.id)),
+    )
+
+
 async def _check_company(session: AsyncSession, company_id: uuid.UUID, user: User) -> Company:
     company = await session.scalar(
         select(Company).where(Company.id == company_id, Company.owner_id == user.id, Company.is_active.is_(True))
@@ -222,6 +240,7 @@ async def create_league(session: AsyncSession, user: User, data: LeagueCreate) -
         sport=data.sport,
         format=data.format,
         is_public=data.is_public,
+        max_teams=data.max_teams,
         timezone=data.timezone,
         settings=settings.model_dump(),
     )
@@ -277,6 +296,7 @@ async def league_detail(session: AsyncSession, league_id: uuid.UUID, user: User 
         ),
         knockout_started=knockout_started,
         is_following=await follows_league(session, league.id, user),
+        share_url=share_url(league.id) if league.is_public else None,
         **(await _membership_view(session, league, user, organizer_view, row.teams, row.matches > 0)),
     )
 
@@ -331,9 +351,14 @@ def join_closed_reason(league: League, teams: int, has_matches: bool) -> str | N
     """Why no team can come in right now: the fixtures are drawn, or every place is taken."""
     if _teams_locked(league, has_matches):
         return "schedule"
-    if teams >= MAX_TEAMS:
+    if teams >= team_cap(league):
         return "full"
     return None
+
+
+def team_cap(league: League) -> int:
+    """How many teams the league takes: the organizer's own limit, or the app-wide one."""
+    return league.max_teams or MAX_TEAMS
 
 
 async def update_league(session: AsyncSession, league_id: uuid.UUID, user: User, data: LeagueUpdate) -> LeagueOut:
@@ -348,6 +373,14 @@ async def update_league(session: AsyncSession, league_id: uuid.UUID, user: User,
         await _drop_outside_followers(session, league)
     if changes.get("company_id") is not None:
         await _check_company(session, changes["company_id"], user)
+    if changes.get("max_teams") is not None:
+        teams = await session.scalar(select(func.count()).where(Team.league_id == league.id)) or 0
+        if changes["max_teams"] < teams:
+            raise ValidationFailed(
+                f"The league already has {teams} teams; the limit can't be lower",
+                code="below_team_count",
+                details=[{"field": "max_teams", "message": f"At least {teams}"}],
+            )
     if "settings" in changes:
         raw = changes.pop("settings") or {}
         league.settings = await _merged_settings(session, league, raw)
@@ -426,8 +459,8 @@ async def add_team(session: AsyncSession, league_id: uuid.UUID, user: User, data
     if _teams_locked(league, await _has_matches(session, league.id)):
         raise Conflict("Teams cannot be added after the schedule is created", code="schedule_exists")
     count = await session.scalar(select(func.count()).where(Team.league_id == league.id)) or 0
-    if count >= MAX_TEAMS:
-        raise Conflict(f"A league can have up to {MAX_TEAMS} teams", code="team_limit")
+    if count >= team_cap(league):
+        raise Conflict(f"The league is full ({team_cap(league)} teams)", code="team_limit")
     await _check_team_name(session, league.id, data.name)
     seed = data.seed
     if seed is None:

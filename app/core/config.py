@@ -114,6 +114,9 @@ class Settings(BaseSettings):
     # MEETS_DEVICE_INTEGRITY (default, genuine Android devices) or MEETS_BASIC_INTEGRITY (also lets
     # through older or unlocked devices).
     play_integrity_device_label: str = "MEETS_DEVICE_INTEGRITY"
+    # App Links: SHA-256 fingerprints of the app signing certificate as "AA:BB:…" (Play Console >
+    # App integrity > App signing). They let shared league links open straight in the app.
+    android_app_link_fingerprints: list[str] = Field(default_factory=list)
     play_integrity_max_age_seconds: int = 120
 
     @field_validator("play_integrity_mode")

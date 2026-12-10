@@ -73,9 +73,12 @@ async def list_leagues(
     sport: Sport | None = None,
     q: Annotated[str | None, Query(max_length=100)] = None,
     mine: bool = False,
+    following: bool = False,
     company_id: uuid.UUID | None = None,
 ) -> Page[LeagueSummaryOut]:
-    return await service.list_leagues(session, user, page, sport=sport, query=q, mine=mine, company_id=company_id)
+    return await service.list_leagues(
+        session, user, page, sport=sport, query=q, mine=mine, following=following, company_id=company_id
+    )
 
 
 @leagues_router.post(

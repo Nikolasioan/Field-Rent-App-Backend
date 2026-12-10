@@ -35,6 +35,9 @@ def _validate_website(value: AnyHttpUrl | None) -> AnyHttpUrl | None:
     return value
 
 
+ClosureReason = Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]
+
+
 class _CompanyWritable(RequestModel):
     @field_validator("timezone", check_fields=False)
     @classmethod
@@ -89,6 +92,9 @@ class CompanyUpdate(_CompanyWritable):
     allow_on_site_payment: bool | None = None
     allow_online_payment: bool | None = None
     is_active: bool | None = None
+    # Closing a venue with bookings ahead: the owner confirms they are cancelled (and refunded).
+    cancel_upcoming_bookings: bool = False
+    cancellation_reason: ClosureReason | None = None
 
 
 class CompanySummaryOut(ResponseModel):

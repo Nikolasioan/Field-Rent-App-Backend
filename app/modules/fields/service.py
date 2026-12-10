@@ -78,9 +78,22 @@ async def create_field(session: AsyncSession, company: Company, data: FieldCreat
 
 
 async def update_field(session: AsyncSession, field: Field, data: FieldUpdate) -> FieldOut:
-    for key, value in data.model_dump(exclude_unset=True).items():
+    """The caller holds the field's row lock, which also keeps new bookings out while it closes."""
+    changes = data.model_dump(exclude_unset=True, exclude={"cancel_upcoming_bookings", "cancellation_reason"})
+    closing = changes.get("is_active") is False and field.is_active
+    for key, value in changes.items():
         if value is None and key not in ("players_per_side", "description"):
             raise ValidationFailed(f"'{key}' cannot be empty", code="required_field")
+    if closing:  # after the checks above, so nothing is cancelled and refunded for a rejected change
+        from app.modules.bookings.service import release_for_closure  # bookings depends on fields
+
+        await release_for_closure(
+            session,
+            field_id=field.id,
+            cancel=data.cancel_upcoming_bookings,
+            reason=data.cancellation_reason or "The field is closed on the app",
+        )
+    for key, value in changes.items():
         setattr(field, key, value)
     await session.flush()
     return field_out(field)

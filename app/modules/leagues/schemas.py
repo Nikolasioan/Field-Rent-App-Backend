@@ -45,6 +45,10 @@ class Side(StrEnum):
 # ---------------------------------------------------------------- leagues
 
 
+# Organizer-set team cap; the app-wide ceiling is service.MAX_TEAMS (kept equal to 32).
+MaxTeams = Annotated[int, Field(ge=2, le=32)]
+
+
 class LeagueCreate(RequestModel):
     name: Name
     season: Season | None = None
@@ -53,6 +57,7 @@ class LeagueCreate(RequestModel):
     format: LeagueFormat
     is_public: bool = True
     company_id: uuid.UUID | None = None
+    max_teams: MaxTeams | None = None
     timezone: Annotated[str, StringConstraints(min_length=3, max_length=64)] = "Europe/Athens"
     settings: dict[str, Any] = Field(default_factory=dict)
 
@@ -71,6 +76,7 @@ class LeagueUpdate(RequestModel):
     is_public: bool | None = None
     accepts_requests: bool | None = None
     company_id: uuid.UUID | None = None
+    max_teams: MaxTeams | None = None  # null removes the organizer's limit
     settings: dict[str, Any] | None = None
 
     @field_validator("settings")
@@ -99,6 +105,7 @@ class LeagueSummaryOut(ResponseModel):
     is_member: bool = False  # belongs to the league with any role; shows under My leagues
     my_role: LeagueRole | None = None  # main, coordinator or member
     team_count: int
+    max_teams: int | None = None  # the organizer's cap; null: no cap of their own
     company: CompanyBrief | None
     created_at: datetime
 
@@ -117,6 +124,7 @@ class LeagueOut(LeagueSummaryOut):
     can_start_knockout: bool
     knockout_started: bool
     is_following: bool = False  # the signed-in person gets this league's notifications
+    share_url: str | None = None  # public leagues only: a link that opens the league in the app
     # Joining. accepts_requests: the organizer lets teams ask to join (public leagues only).
     accepts_requests: bool = False
     join_closed: Literal["schedule", "full"] | None = None  # why no team can come in right now
