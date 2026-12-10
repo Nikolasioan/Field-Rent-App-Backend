@@ -2,7 +2,7 @@
 last opened.
 
 Revision ID: a3d9e6b1c4f7
-Revises: f1a7c3e9b2d4
+Revises: a3c9e7f1b2d6
 Create Date: 2026-12-10
 """
 
@@ -14,7 +14,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "a3d9e6b1c4f7"
-down_revision: str | Sequence[str] | None = "f1a7c3e9b2d4"
+down_revision: str | Sequence[str] | None = "a3c9e7f1b2d6"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
