@@ -2,7 +2,7 @@ import uuid
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Query, status
+from fastapi import APIRouter, Depends, Header, Query, Request, status
 
 from app.api.deps import CurrentOwner, CurrentUser, Pagination, SessionDep, VerifiedUser
 from app.core.integrity import RequireIntegrity
@@ -28,6 +28,7 @@ from app.modules.bookings.schemas import (
 )
 from app.modules.companies.service import get_owned_company
 from app.modules.payments import service as payments
+from app.modules.promotions.guard import guarded
 
 router = APIRouter(prefix="/bookings", tags=["bookings"])
 owner_router = APIRouter(prefix="/owner", tags=["owner · bookings"])
@@ -47,9 +48,17 @@ IdempotencyKey = Annotated[
     ],
 )
 async def create_booking(
-    data: BookingCreate, user: VerifiedUser, session: SessionDep, idempotency_key: IdempotencyKey = None
+    request: Request,
+    data: BookingCreate,
+    user: VerifiedUser,
+    session: SessionDep,
+    idempotency_key: IdempotencyKey = None,
 ) -> BookingCreatedOut:
-    return await service.create_booking(session, user, data, idempotency_key)
+    return await guarded(
+        request,
+        data.promo_code is not None,
+        lambda: service.create_booking(session, user, data, idempotency_key),
+    )
 
 
 @router.get("", response_model=Page[BookingOut])

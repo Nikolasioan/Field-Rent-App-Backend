@@ -217,6 +217,16 @@ def test_every_type_renders_in_both_languages() -> None:
         },
         NotificationType.NEW_SIGN_IN: {"device": "Pixel 9"},
         NotificationType.SECURITY: {"event": "provider_linked", "detail": "google"},
+        NotificationType.DEAL_NEARBY: {
+            "promotion_id": "p",
+            "company_id": "c",
+            "venue": "Arena",
+            "name": "Quiet afternoons",
+            "percent": 20,
+            "amount": None,
+            "when_en": "Mon–Fri 14:00–17:00",
+            "when_el": "Δευ–Παρ 14:00–17:00",
+        },
     }
     assert set(samples) == set(NotificationType)
     for kind, data in samples.items():

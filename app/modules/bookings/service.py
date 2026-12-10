@@ -2,7 +2,8 @@
 
 Invariants enforced here (never trusted from the client):
 * a booking always matches one or more consecutive slots generated from the field's schedule;
-* the price is the sum of those slots' prices, computed server-side;
+* the price is the sum of those slots' prices, less the best promotion the player may have, all
+  computed server-side (see promotions/service.py);
 * two active bookings of a field never overlap (also guaranteed by a database exclusion constraint);
 * players can only see and change their own bookings, companies only bookings of their fields.
 """
@@ -14,10 +15,11 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, Select, and_, func, select, update
+from sqlalchemy import ColumnElement, Select, and_, func, inspect, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from sqlalchemy.orm.base import NO_VALUE
 
 from app.core.config import get_settings
 from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
@@ -46,6 +48,7 @@ from app.modules.bookings.schemas import (
     BookingCustomerOut,
     BookingFieldOut,
     BookingOut,
+    BookingPromotionOut,
     BookingScope,
     CancelScope,
     OwnerBookingOut,
@@ -69,7 +72,11 @@ def _new_reference() -> str:
 
 
 def _with_relations(stmt: Select[Booking]) -> Select[Booking]:
-    return stmt.options(selectinload(Booking.field).selectinload(Field.photos), selectinload(Booking.company))
+    return stmt.options(
+        selectinload(Booking.field).selectinload(Field.photos),
+        selectinload(Booking.company),
+        selectinload(Booking.promotion),
+    )
 
 
 # --- Creation ------------------------------------------------------------------------------------
@@ -161,6 +168,7 @@ async def create_booking(
     session: AsyncSession, user: User, data: BookingCreate, idempotency_key: str | None
 ) -> BookingCreatedOut:
     from app.modules.payments import service as payments
+    from app.modules.promotions.service import price_booking
 
     if idempotency_key:
         existing = await session.scalar(
@@ -184,6 +192,9 @@ async def create_booking(
 
     await _enforce_user_limits(session, user)
     chain = await resolve_slots(session, field, data.start_at, data.slot_count, enforce_window=True)
+    price = await price_booking(
+        session, company=company, field=field, chain=chain, user=user, code=data.promo_code, lock=True
+    )
     online = data.payment_method == PaymentMethod.ONLINE
     settings = get_settings()
 
@@ -198,7 +209,9 @@ async def create_booking(
         status=BookingStatus.PENDING_PAYMENT if online else BookingStatus.CONFIRMED,
         payment_method=data.payment_method,
         payment_status=PaymentStatus.UNPAID,
-        price_cents=sum(s.price_cents for s in chain),
+        price_cents=price.price_cents,
+        promotion_id=price.promotion.id if price.promotion else None,
+        discount_cents=price.discount_cents,
         currency=settings.currency,
         hold_expires_at=utcnow() + timedelta(minutes=settings.booking_hold_minutes) if online else None,
         customer_name=user.full_name,
@@ -209,6 +222,7 @@ async def create_booking(
     )
     booking.field = field
     booking.company = company
+    booking.promotion = price.promotion
     await insert_booking(session, booking, chain)
 
     payment = None
@@ -523,6 +537,15 @@ async def update_owner_booking(
 # --- Mapping -------------------------------------------------------------------------------------
 
 
+def _promotion_out(booking: Booking) -> BookingPromotionOut | None:
+    if booking.promotion_id is None:
+        return None
+    promo = inspect(booking).attrs.promotion.loaded_value
+    if promo is NO_VALUE or promo is None:
+        return None
+    return BookingPromotionOut(id=promo.id, name=promo.name, code=promo.code)
+
+
 def _base_out(booking: Booking) -> dict[str, object]:
     field, company = booking.field, booking.company
     now = utcnow()
@@ -541,6 +564,8 @@ def _base_out(booking: Booking) -> dict[str, object]:
         "payment_method": booking.payment_method,
         "payment_status": booking.payment_status,
         "price_cents": booking.price_cents,
+        "discount_cents": booking.discount_cents or 0,
+        "promotion": _promotion_out(booking),
         "currency": booking.currency,
         "start_at": booking.start_at,
         "end_at": booking.end_at,

@@ -26,6 +26,7 @@ from app.modules.favorites.models import Favorite
 from app.modules.fields.models import Field, Sport
 from app.modules.fields.service import field_out
 from app.modules.media.storage import delete_image, media_url
+from app.modules.promotions.service import headline, live_deal_exists, public_deals
 from app.modules.recommendations.activity import record_view
 from app.modules.recommendations.profile import build_profile
 from app.modules.recommendations.ranking import Origin, Ranking
@@ -58,6 +59,7 @@ async def search_companies(
     min_rating: float | None = None,
     sort: CompanySort = CompanySort.RECOMMENDED,
     favorites_only: bool = False,
+    deals_only: bool = False,
 ) -> Page[CompanySummaryOut]:
     # "From" price: the cheapest slot players can book, so off-peak prices in the opening hours count.
     rule_prices = (
@@ -109,6 +111,8 @@ async def search_companies(
         stmt = stmt.where(func.lower(Company.city) == city.lower())
     if min_rating is not None:
         stmt = stmt.where(Company.rating_avg >= min_rating)
+    if deals_only:
+        stmt = stmt.where(live_deal_exists(func.date(func.timezone(Company.timezone, func.now()))))
     if has_location and radius_km is not None:
         stmt = stmt.where(within_radius(lat, lng, radius_km))  # type: ignore[arg-type]
 
@@ -139,10 +143,12 @@ async def search_companies(
 
     rows = (await session.execute(stmt)).all()
     favorite_ids = await _favorite_ids(session, user, [row[0].id for row in rows])
+    deals = await public_deals(session, [row[0] for row in rows])
     items: list[CompanySummaryOut] = []
     for row in rows:
         company, sports, min_price, dist = row[:4]
         item = _summary(company, sports, min_price, dist, company.id in favorite_ids)
+        item.deal = headline(deals.get(company.id, []))
         if ranking is not None:
             factors = {
                 key.removeprefix("rec_"): float(value) for key, value in row._mapping.items() if key.startswith("rec_")
@@ -163,7 +169,10 @@ async def get_public_company(session: AsyncSession, company_id: uuid.UUID, user:
     if user is not None and user.id != company.owner_id:
         await record_view(session, user, company.id)
     favorites = await _favorite_ids(session, user, [company.id])
-    return _detail(company, CompanyDetailOut, active_fields_only=True, is_favorite=company.id in favorites)
+    detail = _detail(company, CompanyDetailOut, active_fields_only=True, is_favorite=company.id in favorites)
+    detail.deals = (await public_deals(session, [company])).get(company.id, [])
+    detail.deal = headline(detail.deals)
+    return detail
 
 
 # --- Owner side --------------------------------------------------------------------------------

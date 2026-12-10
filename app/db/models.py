@@ -22,6 +22,7 @@ from app.modules.leagues.models import (
 )
 from app.modules.notifications.models import Notification, NotificationSettings, PushDevice
 from app.modules.payments.models import Payment, ProcessedWebhookEvent
+from app.modules.promotions.models import Promotion
 from app.modules.recommendations.models import VenueView
 from app.modules.reviews.models import Review
 from app.modules.users.models import User
@@ -49,6 +50,7 @@ __all__ = [
     "Player",
     "PlayerMatchStat",
     "ProcessedWebhookEvent",
+    "Promotion",
     "PushDevice",
     "RefreshToken",
     "Review",

@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query, status
 from pydantic import Field as PydField
 
-from app.api.deps import CurrentOwner, SessionDep
+from app.api.deps import CurrentOwner, OptionalUser, SessionDep
 from app.core.schemas import RequestModel, ResponseModel
 from app.modules.availability import service
 from app.modules.availability.schemas import (
@@ -25,10 +25,10 @@ owner_router = APIRouter(prefix="/owner", tags=["owner · schedule"])
 
 @public_router.get("", response_model=DayAvailabilityOut)
 async def day_availability(
-    field_id: uuid.UUID, day: Annotated[date, Query(alias="date")], session: SessionDep
+    field_id: uuid.UUID, day: Annotated[date, Query(alias="date")], session: SessionDep, user: OptionalUser
 ) -> DayAvailabilityOut:
     field = await get_public_field(session, field_id)
-    return await service.get_day_availability(session, field, day)
+    return await service.get_day_availability(session, field, day, viewer=user, with_deals=True)
 
 
 @public_router.get("/calendar", response_model=list[DaySummaryOut])

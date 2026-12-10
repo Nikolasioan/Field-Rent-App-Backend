@@ -23,6 +23,7 @@ from app.modules.availability.schemas import (
 )
 from app.modules.bookings.models import Booking, BookingStatus
 from app.modules.fields.models import Field
+from app.modules.promotions.service import SlotDeal, slot_deals
 from app.modules.users.models import User
 
 MAX_RULES_PER_FIELD = 50
@@ -92,7 +93,11 @@ def _check_bookable_day(day: date, tz: ZoneInfo) -> None:
 # --- Public availability ------------------------------------------------------------------------
 
 
-async def get_day_availability(session: AsyncSession, field: Field, day: date) -> DayAvailabilityOut:
+async def get_day_availability(
+    session: AsyncSession, field: Field, day: date, *, viewer: User | None = None, with_deals: bool = False
+) -> DayAvailabilityOut:
+    """A day's slots. With deals (the players' view), prices include the venue's automatic deals,
+    for this viewer: a deal for new customers isn't shown to a regular."""
     tz = ZoneInfo(field.company.timezone)
     settings = get_settings()
     today = datetime.now(tz).date()
@@ -104,6 +109,18 @@ async def get_day_availability(session: AsyncSession, field: Field, day: date) -
     start, end = day_bounds_utc(day, tz)
     busy = await busy_ranges(session, field.id, start, end)
     cutoff = utcnow() + timedelta(minutes=settings.booking_min_lead_minutes)
+    deals: dict[datetime, SlotDeal] = {}
+    longer: int | None = None
+    if with_deals:
+        bookable = [s for s in schedule.slots if s.start >= cutoff]
+        deals, longer = await slot_deals(session, field.company, field, bookable, viewer)
+    slots = []
+    for slot in schedule.slots:
+        out = _slot_out(slot, tz, busy, cutoff)
+        deal = deals.get(slot.start)
+        if deal is not None:
+            out.price_cents, out.original_price_cents = deal.price_cents, deal.original_price_cents
+        slots.append(out)
     return DayAvailabilityOut(
         field_id=field.id,
         date=day,
@@ -111,7 +128,8 @@ async def get_day_availability(session: AsyncSession, field: Field, day: date) -
         currency=settings.currency,
         closed=schedule.closed,
         note=schedule.note,
-        slots=[_slot_out(s, tz, busy, cutoff) for s in schedule.slots],
+        slots=slots,
+        deal_min_minutes=longer,
     )
 
 

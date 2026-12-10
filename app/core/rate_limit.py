@@ -28,6 +28,10 @@ class RateLimitBackend(Protocol):
         """Register one hit. Return (hits in current window, seconds until the window resets)."""
         ...
 
+    async def peek(self, key: str, window_seconds: int) -> tuple[int, int]:
+        """Hits in the current window so far, without adding one."""
+        ...
+
     async def reset(self) -> None: ...
 
 
@@ -44,6 +48,11 @@ class RedisBackend:
             count, _ = await pipe.execute()
         reset_in = window_seconds - int(time.time()) % window_seconds
         return int(count), reset_in
+
+    async def peek(self, key: str, window_seconds: int) -> tuple[int, int]:
+        window = int(time.time() // window_seconds)
+        count = await self._redis.get(f"rl:{key}:{window}")
+        return int(count or 0), window_seconds - int(time.time()) % window_seconds
 
     async def reset(self) -> None:
         async for key in self._redis.scan_iter("rl:*"):
@@ -64,6 +73,10 @@ class MemoryBackend:
                 self._hits.clear()
             count = self._hits[bucket]
         return count, window_seconds - int(time.time()) % window_seconds
+
+    async def peek(self, key: str, window_seconds: int) -> tuple[int, int]:
+        window = int(time.time() // window_seconds)
+        return self._hits.get(f"{key}:{window}", 0), window_seconds - int(time.time()) % window_seconds
 
     async def reset(self) -> None:
         self._hits.clear()

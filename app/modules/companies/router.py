@@ -35,6 +35,7 @@ async def search(
     radius_km: Annotated[float | None, Query(gt=0, le=500)] = None,
     min_rating: Annotated[float | None, Query(ge=0, le=5)] = None,
     sort: CompanySort = CompanySort.RECOMMENDED,
+    deals_only: bool = False,
 ) -> Page[CompanySummaryOut]:
     return await service.search_companies(
         session,
@@ -48,6 +49,7 @@ async def search(
         radius_km=radius_km,
         min_rating=min_rating,
         sort=sort,
+        deals_only=deals_only,
     )
 
 

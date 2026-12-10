@@ -26,6 +26,8 @@ from app.modules.legal.router import router as legal_router
 from app.modules.notifications.router import router as notifications_router
 from app.modules.payments.router import owner_router as payments_owner_router
 from app.modules.payments.router import router as payments_router
+from app.modules.promotions.router import owner_router as promotions_owner_router
+from app.modules.promotions.router import router as promotions_router
 from app.modules.reviews.router import owner_router as reviews_owner_router
 from app.modules.reviews.router import router as reviews_router
 from app.modules.users.router import router as users_router
@@ -42,6 +44,7 @@ for router in (
     companies_router,
     fields_router,
     availability_router,
+    promotions_router,  # before bookings_router: POST /bookings/quote
     bookings_router,
     reviews_router,
     payments_router,
@@ -62,6 +65,7 @@ for router in (
     availability_owner_router,
     bookings_owner_router,
     insights_owner_router,
+    promotions_owner_router,
     reviews_owner_router,
     payments_owner_router,
 ):
