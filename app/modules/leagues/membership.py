@@ -116,7 +116,7 @@ async def list_members(session: AsyncSession, league_id: uuid.UUID, user: User) 
     assert my_role is not None
     rows = (
         await session.execute(
-            select(User.id, User.full_name, LeagueMember.role, LeagueMember.created_at)
+            select(User.id, User.full_name, User.email, LeagueMember.role, LeagueMember.created_at)
             .join(LeagueMember, LeagueMember.user_id == User.id)
             .where(LeagueMember.league_id == league.id)
             .order_by(LeagueMember.created_at)
@@ -147,10 +147,28 @@ async def list_members(session: AsyncSession, league_id: uuid.UUID, user: User) 
         for row in rows
     ]
     members.sort(key=lambda m: -m.role.rank)  # main coordinators, then coordinators, then members
+    # Offers of a bigger role to people already in the league show their name, never their email.
+    in_league = {row.email.lower(): row for row in rows}
+    sent = []
+    for i in invites:
+        member = in_league.get(i.email)
+        if member is None:
+            sent.append(InviteOut(id=i.id, email=i.email, role=i.role, created_at=i.created_at))
+        else:
+            sent.append(
+                InviteOut(
+                    id=i.id,
+                    email=None,
+                    user_id=member.id,
+                    name=member.full_name,
+                    role=i.role,
+                    created_at=i.created_at,
+                )
+            )
     return MembersOut(
         my_role=my_role,
         members=members,
-        invites=[InviteOut(id=i.id, email=i.email, role=i.role, created_at=i.created_at) for i in invites],
+        invites=sent,
         invite_code=league.invite_code,
     )
 
@@ -158,6 +176,15 @@ async def list_members(session: AsyncSession, league_id: uuid.UUID, user: User) 
 def _require_private(league: League) -> None:
     if league.is_public:
         raise Conflict("Invitations are for private leagues; anyone can already open this one", code="league_public")
+
+
+def _sent(item: LeagueInvite, member: User | None) -> InviteOut:
+    """An invitation as coordinators see it: someone already in the league by name, never by email."""
+    if member is not None:
+        return InviteOut(
+            id=item.id, email=None, user_id=member.id, name=member.full_name, role=item.role, created_at=item.created_at
+        )
+    return InviteOut(id=item.id, email=item.email, role=item.role, created_at=item.created_at)
 
 
 async def invite(session: AsyncSession, league_id: uuid.UUID, user: User, data: InviteCreate) -> InviteOut:
@@ -199,7 +226,7 @@ async def invite(session: AsyncSession, league_id: uuid.UUID, user: User, data: 
             await session.flush()
             if invitee is not None and invitee.email_verified:
                 await events.league_invited(session, league, existing, invitee.id, user)
-        return InviteOut(id=existing.id, email=existing.email, role=existing.role, created_at=existing.created_at)
+        return _sent(existing, invitee if data.user_id else None)
     open_invites = await session.scalar(select(func.count()).where(LeagueInvite.league_id == league.id)) or 0
     if open_invites >= MAX_OPEN_INVITES:
         raise Conflict(f"Up to {MAX_OPEN_INVITES} invitations can wait for an answer", code="invite_limit")
@@ -209,7 +236,7 @@ async def invite(session: AsyncSession, league_id: uuid.UUID, user: User, data: 
     await session.refresh(item)
     if invitee is not None and invitee.email_verified:
         await events.league_invited(session, league, item, invitee.id, user)
-    return InviteOut(id=item.id, email=item.email, role=item.role, created_at=item.created_at)
+    return _sent(item, invitee if data.user_id else None)
 
 
 async def cancel_invite(session: AsyncSession, invite_id: uuid.UUID, user: User) -> None:

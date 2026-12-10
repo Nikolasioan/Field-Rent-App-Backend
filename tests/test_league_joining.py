@@ -391,6 +391,10 @@ async def test_coordinator_roles(client: AsyncClient) -> None:
         f"{API}/leagues/{lid}/invites", headers=h, json={"user_id": second["user"]["id"], "role": "main"}
     )
     assert resp.status_code == 201, resp.text
+    # Someone already in the league shows by name, never by email.
+    assert resp.json()["email"] is None and resp.json()["user_id"] == second["user"]["id"]
+    sent = (await client.get(f"{API}/leagues/{lid}/members", headers=h)).json()["invites"]
+    assert [(i["email"], i["name"], i["role"]) for i in sent] == [(None, second["user"]["full_name"], "main")]
     await accept_role(client, second)
     assert (await client.get(f"{API}/leagues/{lid}", headers=sh)).json()["my_role"] == "main"
     assert "Test User" in (await client.get(f"{API}/leagues/{lid}", headers=sh)).json()["organizer_name"]

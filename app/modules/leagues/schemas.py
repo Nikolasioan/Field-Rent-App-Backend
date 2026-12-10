@@ -467,7 +467,9 @@ class InviteCreate(RequestModel):
 
 class InviteOut(ResponseModel):
     id: uuid.UUID
-    email: str
+    email: str | None  # someone new; None when the invitation is for someone already in the league
+    user_id: uuid.UUID | None = None  # set (with their name) for people already in the league
+    name: str | None = None
     role: LeagueRole
     created_at: datetime
 
