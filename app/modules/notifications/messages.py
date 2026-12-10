@@ -250,6 +250,64 @@ def _match_results(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, s
     return f"{d['league']}: {len(items)} new results", lines
 
 
+_ROLE_INVITES: dict[str, dict[Locale, tuple[str, str]]] = {
+    "member": {
+        "en": ("You're invited to {league}", "{by} invited you to the league. Tap to answer."),
+        "el": ("Πρόσκληση στο {league}", "{by} σε προσκαλεί στο πρωτάθλημα. Πάτα για να απαντήσεις."),
+    },
+    "coordinator": {
+        "en": ("Coordinate {league}?", "{by} asks you to help run the league: teams, fixtures and results."),
+        "el": ("Συντονιστής στο {league};", "{by} σου ζητά να βοηθήσεις: ομάδες, πρόγραμμα και αποτελέσματα."),
+    },
+    "main": {
+        "en": ("Become main coordinator of {league}?", "{by} asks you to run the league with full rights."),
+        "el": ("Κύριος συντονιστής στο {league};", "{by} σου ζητά να αναλάβεις το πρωτάθλημα με όλα τα δικαιώματα."),
+    },
+}
+
+
+def _league_invite(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    role = d.get("role") or "member"
+    title, body = _ROLE_INVITES.get(role, _ROLE_INVITES["member"])[lc]
+    if not d.get("by"):  # the league lost its last main coordinator
+        body = (
+            "Το πρωτάθλημα έμεινε χωρίς κύριο συντονιστή. Πάτα για να το αναλάβεις."
+            if lc == "el"
+            else "The league has no main coordinator any more. Tap to take over."
+        )
+    return title.format(league=d["league"]), body.format(by=d.get("by") or "")
+
+
+def _league_coordinator_left(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    if lc == "el":
+        return f"{d['league']}: αποχώρηση κύριου συντονιστή", f"Ο λογαριασμός του/της {d['name']} διαγράφηκε."
+    return f"{d['league']}: a main coordinator left", f"{d['name']} deleted their account."
+
+
+def _league_join_request(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    items: list[dict[str, Any]] = d["items"]
+    if len(items) > 1:
+        teams = ", ".join(i["team"] for i in items[:3]) + ("…" if len(items) > 3 else "")
+        if lc == "el":
+            return f"{d['league']}: {len(items)} αιτήματα συμμετοχής", teams
+        return f"{d['league']}: {len(items)} join requests", teams
+    item = items[0]
+    if lc == "el":
+        return f"Η ομάδα {item['team']} θέλει να μπει", f"{item['by']} ζητά συμμετοχή στο {d['league']}."
+    return f"{item['team']} asks to join", f"{item['by']} wants to enter {d['league']}."
+
+
+def _league_join_answered(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    if d.get("approved"):
+        if lc == "el":
+            return f"Η ομάδα {d['team']} μπήκε στο {d['league']}", "Πρόσθεσε τους παίκτες σου και δες το πρόγραμμα."
+        return f"{d['team']} is in {d['league']}", "Add your players and check the fixtures."
+    reason = d.get("reason")
+    if lc == "el":
+        return f"Το αίτημα για το {d['league']} δεν έγινε δεκτό", reason or "Ο διοργανωτής δεν έδωσε λόγο."
+    return f"Your request to join {d['league']} was declined", reason or "The organizer didn't give a reason."
+
+
 def _new_sign_in(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
     device = d.get("device") or ("άγνωστη συσκευή" if lc == "el" else "an unknown device")
     if lc == "el":
@@ -292,6 +350,10 @@ _RENDERERS: dict[T, Callable[[dict[str, Any], Locale, datetime], tuple[str, str]
     T.MATCH_CHANGED: _match_changed,
     T.MATCH_REMINDER: _match_reminder,
     T.MATCH_RESULTS: _match_results,
+    T.LEAGUE_INVITE: _league_invite,
+    T.LEAGUE_JOIN_REQUEST: _league_join_request,
+    T.LEAGUE_JOIN_ANSWERED: _league_join_answered,
+    T.LEAGUE_COORDINATOR_LEFT: _league_coordinator_left,
     T.NEW_SIGN_IN: _new_sign_in,
     T.SECURITY: _security,
 }
@@ -322,8 +384,12 @@ def link_for(kind: T, d: dict[str, Any]) -> str:
             if len(items) == 1:
                 return f"sportspot://matches/{items[0]['match_id']}"
             return f"sportspot://leagues/{d['league_id']}"
-        case T.LEAGUE_FIXTURES:
+        case T.LEAGUE_FIXTURES | T.LEAGUE_JOIN_ANSWERED | T.LEAGUE_COORDINATOR_LEFT:
             return f"sportspot://leagues/{d['league_id']}"
+        case T.LEAGUE_INVITE:
+            return "sportspot://leagues/invitations"
+        case T.LEAGUE_JOIN_REQUEST:
+            return f"sportspot://leagues/{d['league_id']}/requests"
         case T.NEW_SIGN_IN | T.SECURITY:
             return "sportspot://account/security"
     return "sportspot://notifications"

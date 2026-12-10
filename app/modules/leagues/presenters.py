@@ -9,13 +9,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.fields.models import Field
 from app.modules.leagues.models import LeagueFormat, Match, Team
 from app.modules.leagues.schemas import LeagueStatus, MatchOut, TeamBrief, TeamOut
+from app.modules.users.models import User
 
 
 def team_brief(team: Team) -> TeamBrief:
     return TeamBrief(id=team.id, name=team.name, short_name=team.short_name, color=team.color)
 
 
-def team_out(team: Team, *, organizer: bool, player_count: int | None = None) -> TeamOut:
+def team_out(team: Team, *, organizer: bool, viewer: User | None = None, player_count: int | None = None) -> TeamOut:
+    mine = viewer is not None and team.manager_id == viewer.id
     return TeamOut(
         id=team.id,
         name=team.name,
@@ -24,8 +26,10 @@ def team_out(team: Team, *, organizer: bool, player_count: int | None = None) ->
         seed=team.seed,
         group_label=team.group_label,
         captain_name=team.captain_name,
-        # A captain's phone is for the organizer, never for the public.
-        contact_phone=team.contact_phone if organizer else None,
+        # A captain's phone is for the organizer (and the team's own manager), never for the public.
+        contact_phone=team.contact_phone if organizer or mine else None,
+        managed_by_me=mine,
+        has_manager=team.manager_id is not None,
         player_count=len(team.players) if player_count is None else player_count,
     )
 

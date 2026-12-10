@@ -16,7 +16,7 @@ from app.modules.notifications.service import announced, cancel_pending, notify,
 if TYPE_CHECKING:
     from app.modules.bookings.models import Booking
     from app.modules.companies.models import Company
-    from app.modules.leagues.models import League, Match, Team
+    from app.modules.leagues.models import JoinRequest, League, LeagueInvite, Match, Team
     from app.modules.reviews.models import Review
     from app.modules.users.models import User
 
@@ -282,6 +282,88 @@ async def match_result(
 async def result_cleared(session: AsyncSession, league: "League", match: "Match") -> None:
     """A result removed before followers were told about it is quietly withdrawn."""
     await withdraw_batch_item(session, f"results:{league.id}", str(match.id), "match_id")
+
+
+# --- Joining leagues ------------------------------------------------------------------------------
+
+
+async def league_invited(
+    session: AsyncSession, league: "League", invite: "LeagueInvite", invitee_id: uuid.UUID, actor: "User | None"
+) -> None:
+    """``actor`` is None when the app itself asks (a league left without a main coordinator)."""
+    await notify(
+        session,
+        invitee_id,
+        T.LEAGUE_INVITE,
+        {
+            "invite_id": str(invite.id),
+            "league_id": str(league.id),
+            "league": league.name,
+            "by": actor.full_name if actor else None,
+            "role": invite.role.value,
+        },
+        ref=f"invite:{invite.id}",
+        # A raised role is news again.
+        dedup_key=f"invite:{invite.id}:{invite.role.value}",
+    )
+
+
+async def league_runners(session: AsyncSession, league_id: uuid.UUID, *, main_only: bool = False) -> set[uuid.UUID]:
+    """The main coordinators and (unless ``main_only``) coordinators of a league."""
+    from app.modules.leagues.models import LeagueMember, LeagueRole
+
+    roles = [LeagueRole.MAIN] if main_only else [LeagueRole.MAIN, LeagueRole.COORDINATOR]
+    query = select(LeagueMember.user_id).where(LeagueMember.league_id == league_id, LeagueMember.role.in_(roles))
+    return set((await session.scalars(query)).all())
+
+
+async def coordinator_left(session: AsyncSession, league: "League", leaver: "User") -> None:
+    """A main coordinator's account went away: the other main coordinators should know."""
+    await notify(
+        session,
+        await league_runners(session, league.id, main_only=True) - {leaver.id},
+        T.LEAGUE_COORDINATOR_LEFT,
+        {"league_id": str(league.id), "league": league.name, "name": leaver.full_name},
+    )
+
+
+async def league_invite_withdrawn(session: AsyncSession, invite_id: uuid.UUID) -> None:
+    await cancel_pending(session, f"invite:{invite_id}")
+
+
+async def join_requested(session: AsyncSession, league: "League", request: "JoinRequest", actor: "User") -> None:
+    await notify(
+        session,
+        await league_runners(session, league.id) - {actor.id},
+        T.LEAGUE_JOIN_REQUEST,
+        {
+            "league_id": str(league.id),
+            "league": league.name,
+            "items": [{"request_id": str(request.id), "team": request.team_name, "by": actor.full_name}],
+        },
+        batch_key=f"join:{league.id}",
+        item_key="request_id",
+    )
+
+
+async def join_request_withdrawn(session: AsyncSession, league_id: uuid.UUID, request_id: uuid.UUID) -> None:
+    await withdraw_batch_item(session, f"join:{league_id}", str(request_id), "request_id")
+
+
+async def join_answered(session: AsyncSession, league: "League", request: "JoinRequest", *, approved: bool) -> None:
+    await notify(
+        session,
+        request.user_id,
+        T.LEAGUE_JOIN_ANSWERED,
+        {
+            "league_id": str(league.id),
+            "league": league.name,
+            "team": request.team_name,
+            "approved": approved,
+            "reason": request.decline_reason,
+        },
+        dedup_key=f"join-answer:{request.id}",
+    )
 
 
 # --- Account --------------------------------------------------------------------------------------

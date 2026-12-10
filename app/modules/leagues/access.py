@@ -1,7 +1,11 @@
 """Loading leagues and their parts with the right permissions.
 
-Anyone may read a league (private leagues are unlisted, not secret: they open by link). Only its
-organizer may change it; for anyone else every write answers 404, so ids cannot be probed.
+- Public leagues can be read by anyone. Private leagues only by their members (any role); for
+  everyone else they do not exist (404), so ids cannot be probed.
+- Main coordinators and coordinators run the league (teams, fixtures, results, requests, members).
+  Only main coordinators change its settings, manage coordinators or delete it.
+- A member who manages a team may keep its players up to date.
+- Every other write answers 404 (403 for a coordinator trying a main coordinator's action).
 """
 
 import uuid
@@ -11,15 +15,41 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.errors import NotFound
-from app.modules.leagues.models import League, Match, Player, Team
+from app.core.errors import Forbidden, NotFound
+from app.modules.leagues.models import League, LeagueMember, LeagueRole, Match, Player, Team
 from app.modules.leagues.rules import SportRules, get_rules
 from app.modules.leagues.rules.base import SettingsBase
 from app.modules.users.models import User, UserRole
 
 
-def is_organizer(league: League, user: User | None) -> bool:
-    return user is not None and (league.organizer_id == user.id or user.role is UserRole.ADMIN)
+async def role_of(session: AsyncSession, league_id: uuid.UUID, user: User | None) -> LeagueRole | None:
+    """The person's role in the league; admins act as main coordinators everywhere."""
+    if user is None:
+        return None
+    if user.role is UserRole.ADMIN:
+        return LeagueRole.MAIN
+    return await session.scalar(
+        select(LeagueMember.role).where(LeagueMember.league_id == league_id, LeagueMember.user_id == user.id)
+    )
+
+
+async def is_organizer(session: AsyncSession, league_id: uuid.UUID, user: User | None) -> bool:
+    """Runs the league: a main coordinator or a coordinator."""
+    role = await role_of(session, league_id, user)
+    return role is not None and role.runs_league
+
+
+async def is_member(session: AsyncSession, league_id: uuid.UUID, user: User | None) -> bool:
+    """Belongs to the league with any role."""
+    return await role_of(session, league_id, user) is not None
+
+
+async def can_view(session: AsyncSession, league: League, user: User | None) -> bool:
+    return league.is_public or await is_member(session, league.id, user)
+
+
+def manages(team: Team, user: User | None) -> bool:
+    return user is not None and team.manager_id == user.id
 
 
 @dataclass
@@ -55,13 +85,30 @@ async def get_league(session: AsyncSession, league_id: uuid.UUID, *, for_update:
     return league
 
 
-async def get_organized_league(
-    session: AsyncSession, league_id: uuid.UUID, user: User, *, for_update: bool = True
+async def get_visible_league(
+    session: AsyncSession, league_id: uuid.UUID, user: User | None, *, for_update: bool = False
 ) -> League:
-    """The league, locked for the rest of the transaction so concurrent edits are serialized."""
+    """The league if this person may read it; a private league is 'not found' for outsiders."""
     league = await get_league(session, league_id, for_update=for_update)
-    if not is_organizer(league, user):
+    if not await can_view(session, league, user):
         raise NotFound("League not found")
+    return league
+
+
+async def get_organized_league(
+    session: AsyncSession, league_id: uuid.UUID, user: User, *, for_update: bool = True, main: bool = False
+) -> League:
+    """The league, locked for the rest of the transaction so concurrent edits are serialized.
+
+    ``main``: only a main coordinator may do this. Coordinators get 403 (they can see the league,
+    so there is nothing to hide); everyone else 404.
+    """
+    league = await get_league(session, league_id, for_update=for_update)
+    role = await role_of(session, league.id, user)
+    if role is None or not role.runs_league:
+        raise NotFound("League not found")
+    if main and role is not LeagueRole.MAIN:
+        raise Forbidden("Only a main coordinator can do this", code="main_coordinator_only")
     return league
 
 
@@ -94,19 +141,30 @@ async def get_organized_team(session: AsyncSession, team_id: uuid.UUID, user: Us
     if team is None:
         raise NotFound("Team not found")
     league = await get_league(session, team.league_id, for_update=True)
-    if not is_organizer(league, user):
+    if not await is_organizer(session, league.id, user):
         raise NotFound("Team not found")
     return league, team
 
 
-async def get_organized_player(session: AsyncSession, player_id: uuid.UUID, user: User) -> tuple[League, Player]:
+async def get_roster_team(session: AsyncSession, team_id: uuid.UUID, user: User) -> tuple[League, Team]:
+    """A team whose players this person may change: the organizer's, or the one they manage."""
+    team = await session.scalar(select(Team).where(Team.id == team_id))
+    if team is None:
+        raise NotFound("Team not found")
+    league = await get_league(session, team.league_id, for_update=True)
+    if not (manages(team, user) or await is_organizer(session, league.id, user)):
+        raise NotFound("Team not found")
+    return league, team
+
+
+async def get_roster_player(session: AsyncSession, player_id: uuid.UUID, user: User) -> tuple[League, Player]:
     player = await session.scalar(select(Player).where(Player.id == player_id))
     if player is None:
         raise NotFound("Player not found")
     team = await session.get(Team, player.team_id)
     assert team is not None
     league = await get_league(session, team.league_id, for_update=True)
-    if not is_organizer(league, user):
+    if not (manages(team, user) or await is_organizer(session, league.id, user)):
         raise NotFound("Player not found")
     return league, player
 
@@ -116,6 +174,6 @@ async def get_organized_match(session: AsyncSession, match_id: uuid.UUID, user: 
     if match is None:
         raise NotFound("Match not found")
     league = await get_league(session, match.league_id, for_update=True)
-    if not is_organizer(league, user):
+    if not await is_organizer(session, league.id, user):
         raise NotFound("Match not found")
     return league, match
