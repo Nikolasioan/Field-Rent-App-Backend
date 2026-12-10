@@ -2,6 +2,7 @@
 commits)."""
 
 import uuid
+from collections.abc import Sequence
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -69,8 +70,11 @@ async def booking_confirmed_emails(session: AsyncSession, booking_id: uuid.UUID)
     await push_events.booking_confirmed(session, booking)
 
 
-async def booking_cancelled_emails(session: AsyncSession, booking_id: uuid.UUID) -> None:
+async def booking_cancelled_emails(session: AsyncSession, booking_id: uuid.UUID, *, email: bool = True) -> None:
     booking, owner = await _load(session, booking_id)
+    if not email:
+        await push_events.booking_cancelled(session, booking)
+        return
     reason = f"\nReason: {booking.cancellation_reason}" if booking.cancellation_reason else ""
     refund = (
         "\nYour payment will be refunded to your card within 5–10 days." if booking.payment_status == "refunded" else ""
@@ -93,3 +97,37 @@ async def booking_cancelled_emails(session: AsyncSession, booking_id: uuid.UUID)
             f"({booking.field.name}, {_when(booking)}).{reason}\nThe slot is available again.",
         )
     await push_events.booking_cancelled(session, booking)
+
+
+def _dates(bookings: Sequence[Booking]) -> str:
+    return "\n".join(f"- {_when(b)}" for b in bookings)
+
+
+async def manual_booking_confirmation(session: AsyncSession, bookings: Sequence[Booking]) -> None:
+    """One email to a customer the venue booked by hand, for a single booking or a weekly series.
+    The venue gets nothing: it entered the booking itself."""
+    first = bookings[0]
+    company = first.company
+    total = sum(b.price_cents for b in bookings)
+    dates = _when(first) if len(bookings) == 1 else f"{len(bookings)} weeks:\n{_dates(bookings)}"
+    queue_email(
+        session,
+        first.customer_email,
+        f"Booking confirmed · {company.name}" + (f" · {first.reference}" if len(bookings) == 1 else ""),
+        f"Hi {first.customer_name},\n\n{company.name} booked {first.field.name} for you.\n\n"
+        f"When: {dates}\nPrice: {total / 100:.2f} {first.currency.upper()} (pay at the venue)\n\n"
+        f"To change or cancel, contact the venue:\n{_company_contact(company)}\n",
+    )
+
+
+async def series_cancelled_email(session: AsyncSession, bookings: Sequence[Booking]) -> None:
+    first = bookings[0]
+    reason = f"\nReason: {first.cancellation_reason}" if first.cancellation_reason else ""
+    queue_email(
+        session,
+        first.customer_email,
+        f"Weekly booking cancelled by the venue · {first.company.name}",
+        f"Hi {first.customer_name},\n\n{first.company.name} cancelled these bookings for "
+        f"{first.field.name}:\n{_dates(bookings)}{reason}\n\n"
+        f"Contact the venue:\n{_company_contact(first.company)}\n",
+    )

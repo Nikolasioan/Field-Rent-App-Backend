@@ -5,8 +5,11 @@ venues in Athens and Thessaloniki with fields of every sport and realistic sched
 """
 
 import asyncio
-from datetime import date, time, timedelta
+import random
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +19,8 @@ from app.core.database import SessionFactory
 from app.core.security import hash_password
 from app.core.time import utcnow
 from app.modules.availability.models import AvailabilityRule
+from app.modules.bookings.models import Booking, BookingSource, BookingStatus, CancelledBy, PaymentMethod, PaymentStatus
+from app.modules.bookings.service import _new_reference
 from app.modules.companies.models import Company
 from app.modules.fields.models import Field, Sport, Surface
 from app.modules.leagues import fixtures
@@ -136,6 +141,76 @@ async def seed_league(session: AsyncSession, owner: User, company: Company) -> N
         )
 
 
+DEMO_CUSTOMERS = [
+    ("Nikos Papadopoulos", "+30 694 1112233"),
+    ("Maria Georgiou", "+30 697 2223344"),
+    ("Kostas Dimitriou", "+30 698 3334455"),
+    ("Eleni Nikolaou", "+30 693 4445566"),
+    ("Giorgos Ioannou", "+30 695 5556677"),
+    ("Anna Vasileiou", "+30 699 6667788"),
+]
+
+
+async def seed_bookings(
+    session: AsyncSession, owner: User, player: User, company: Company, fields: list[Field]
+) -> None:
+    """Ten weeks of past bookings and the coming week, so the owner dashboard has something to show."""
+    rng = random.Random(7)  # noqa: S311 - demo data, the same on every run
+    tz = ZoneInfo(company.timezone or "Europe/Athens")
+    today = utcnow().astimezone(tz).date()
+    now = utcnow()
+    taken: set[tuple[object, datetime]] = set()
+    regular = uuid4()  # one weekly team, booked by phone
+    for offset in range(-70, 8):
+        day = today + timedelta(days=offset)
+        weekend = day.isoweekday() >= 6
+        for field in fields:
+            for hour in range(9, 23):
+                # Evenings and weekends fill up, mornings stay quiet.
+                chance = 0.75 if hour >= 18 or weekend else 0.15
+                regular_slot = field is fields[0] and day.isoweekday() == 2 and hour == 20
+                if not regular_slot and rng.random() > chance:
+                    continue
+                start = datetime.combine(day, time(hour), tz).astimezone(UTC)
+                if (field.id, start) in taken:
+                    continue
+                taken.add((field.id, start))
+                past = start < now
+                weights = [6, 3, 1]  # app, phone, walk-in
+                source = BookingSource.PHONE if regular_slot else rng.choices(list(BookingSource), weights)[0]
+                manual = source != BookingSource.APP
+                name, phone = rng.choice(DEMO_CUSTOMERS)
+                if regular_slot:
+                    name, phone = "Marousi Lions", "+30 691 9998877"
+                online = not manual and rng.random() < 0.6
+                paid = online or (past and rng.random() < 0.9)
+                cancelled = not regular_slot and rng.random() < 0.06
+                booking = Booking(
+                    reference=_new_reference(),
+                    field_id=field.id,
+                    company_id=company.id,
+                    user_id=None if manual else player.id,
+                    created_by_id=owner.id if manual else player.id,
+                    start_at=start,
+                    end_at=start + timedelta(minutes=60),
+                    slot_count=1,
+                    source=source,
+                    series_id=regular if regular_slot else None,
+                    no_show=past and manual and not paid and rng.random() < 0.5,
+                    status=BookingStatus.CANCELLED if cancelled else BookingStatus.CONFIRMED,
+                    payment_method=PaymentMethod.ONLINE if online else PaymentMethod.ON_SITE,
+                    payment_status=PaymentStatus.PAID if paid and not cancelled else PaymentStatus.UNPAID,
+                    price_cents=field.base_price_cents if hour >= 17 or weekend else int(field.base_price_cents * 0.8),
+                    currency=get_settings().currency,
+                    customer_name="Demo Player" if not manual else name,
+                    customer_phone=player.phone if not manual else phone,
+                    cancelled_at=start - timedelta(days=1) if cancelled else None,
+                    cancelled_by=CancelledBy.PLAYER if cancelled else None,
+                )
+                session.add(booking)
+    await session.flush()
+
+
 async def main() -> None:
     settings = get_settings()
     async with SessionFactory() as session, session.begin():
@@ -234,6 +309,10 @@ async def main() -> None:
                         ),
                     ]
                 )
+        first_fields = list(
+            await session.scalars(select(Field).where(Field.company_id == companies[0].id).order_by(Field.sort_order))
+        )
+        await seed_bookings(session, owner, player, companies[0], first_fields)
         await seed_league(session, owner, companies[0])
     print(f"Seeded demo data. API: {settings.public_base_url}{settings.api_prefix}")
     print("  owner@demo.app / Demo1234   player@demo.app / Demo1234")

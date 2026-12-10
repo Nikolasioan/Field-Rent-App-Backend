@@ -3,7 +3,18 @@ from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import UUID, ExcludeConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -36,6 +47,17 @@ class PaymentStatus(StrEnum):
     REFUNDED = "refunded"
 
 
+class BookingSource(StrEnum):
+    """How the booking reached the venue."""
+
+    APP = "app"  # a player booked in the app
+    PHONE = "phone"  # the venue entered it after a call or message
+    WALK_IN = "walk_in"  # the venue entered it for someone at the desk
+
+
+MANUAL_SOURCES = (BookingSource.PHONE, BookingSource.WALK_IN)
+
+
 class CancelledBy(StrEnum):
     PLAYER = "player"
     COMPANY = "company"
@@ -60,6 +82,8 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Index("ix_bookings_user_start", "user_id", "start_at"),
         Index("ix_bookings_field_start", "field_id", "start_at"),
         Index("ix_bookings_status_start", "status", "start_at"),  # reminder and review-prompt scans
+        Index("ix_bookings_series", "series_id", "start_at", postgresql_where=text("series_id IS NOT NULL")),
+        CheckConstraint("source = 'app' OR user_id IS NULL", name="manual_has_no_player"),
     )
 
     reference: Mapped[str] = mapped_column(String(12), unique=True)  # short human-friendly code
@@ -74,6 +98,14 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     slot_count: Mapped[int] = mapped_column(Integer, default=1)
+    source: Mapped[BookingSource] = mapped_column(
+        pg_enum(BookingSource, "booking_source"), default=BookingSource.APP, server_default="app"
+    )
+    # Weekly bookings the venue entered in one go ("every Tuesday 20:00") share an id, so the rest of
+    # the series can be cancelled together.
+    series_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    # Marked by the venue after the start time when nobody came. Unpaid no-shows earn nothing.
+    no_show: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
 
     status: Mapped[BookingStatus] = mapped_column(pg_enum(BookingStatus, "booking_status"))
     payment_method: Mapped[PaymentMethod] = mapped_column(pg_enum(PaymentMethod, "payment_method"))

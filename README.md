@@ -56,13 +56,25 @@ manage their fields, opening hours and bookings in the same app.
 
 **Venue owners**
 - Several venues per owner, each with any number of fields of any sport.
-- Dashboard: today's bookings, next 7 days, revenue and bookings this month, occupancy,
-  rating and cancellations, plus alerts (venue hidden, no fields yet, payouts not set up).
+- Dashboard, "Today": today's bookings, revenue, how full the fields are and free slots left,
+  money still to collect (played, pay-at-venue bookings not marked paid, with a one-tap list),
+  reviews waiting for a reply, plus alerts (venue hidden, no fields yet, payouts not set up).
+- Dashboard, "Insights", for a week, month, quarter or year (browse back in time), the whole venue or
+  one field, each number compared with the same stretch of the previous period: revenue, bookings,
+  occupancy, average booking, cancellation and no-show rates; revenue over time (with what's already
+  booked ahead); a busiest days and hours heatmap; how people book (app, phone, walk-in); how they
+  paid (in the app, at the venue, still to collect, lost to no-shows); fields ranked; new and
+  returning customers and the regulars; ratings and the latest reviews. Only the owner sees them.
+- A Monday-morning summary notification of last week (only for venues that had bookings).
 - Opening hours per field: weekly rules (days, from–to, slot length, start-time step for overlapping
   slots, price per window for peak times, valid from/until dates, labels, pause), special dates
   (closed all day or custom hours) and "copy hours to other fields". A week overview shows it at a glance.
-- Bookings calendar per day and field, walk-in or phone bookings, booking details with the customer's
-  contact, internal notes, mark paid or unpaid, cancel with a reason (the customer gets an email).
+- Bookings calendar per day and field, booking details with the customer's contact, internal notes,
+  mark paid or unpaid, mark a no-show, cancel with a reason (the customer gets an email).
+- Phone and walk-in bookings: pick a past customer by name or phone (with their no-shows shown), an
+  agreed price, an optional email confirmation, and "every week" for regular teams (up to 26 weeks,
+  with a preview of which weeks are free; cancel one week or the rest of the series). They block the
+  slot for players at once, and count in the dashboard as paid at the venue.
 - Venue editor (logo, cover, details, contact, address and map coordinates, amenities, cancellation
   window, payment methods, visibility) and field editor (photos, sport, surface, price, visibility).
 - Card payouts through Stripe Connect (Express onboarding opened from the app).

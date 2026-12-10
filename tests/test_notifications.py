@@ -158,6 +158,16 @@ def test_every_type_renders_in_both_languages() -> None:
         NotificationType.REVIEW_REPLY: {"company_id": "c", "venue": "Arena", "excerpt": "Thanks!"},
         NotificationType.VENUE_PAYOUTS_READY: {"company_id": "c", "venue": "Arena"},
         NotificationType.VENUE_NEW_REVIEW: {"company_id": "c", "venue": "Arena", "rating": 4, "author": "Nikos K."},
+        NotificationType.VENUE_WEEKLY_SUMMARY: {
+            "company_id": "c",
+            "venue": "Arena",
+            "week_start": "2026-12-07",
+            "bookings": 42,
+            "revenue": "1,260 EUR",
+            "revenue_change": 12,
+            "occupancy": 68,
+            "to_collect": "90 EUR",
+        },
         NotificationType.LEAGUE_FIXTURES: {"league_id": "l", "league": "Cup", "items": []},
         NotificationType.MATCH_CHANGED: {
             "league_id": "l",

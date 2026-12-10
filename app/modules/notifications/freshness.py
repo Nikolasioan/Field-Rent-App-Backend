@@ -204,6 +204,15 @@ async def _still_member_only(session: AsyncSession, n: Notification) -> Data | N
     return n.data if membership is not None and membership.role is LeagueRole.MEMBER else None
 
 
+async def _venue_still_owned(session: AsyncSession, n: Notification) -> Data | None:
+    """A weekly summary only while the venue exists and still belongs to this person."""
+    from app.modules.companies.models import Company
+
+    company_id = _id(n.data.get("company_id"))
+    company = await session.get(Company, company_id) if company_id else None
+    return n.data if company is not None and company.owner_id == n.user_id else None
+
+
 _CHECKS: dict[T, Check] = {
     T.BOOKING_CONFIRMED: _booking_still_on,
     T.BOOKING_REMINDER_DAY: _booking_still_on,
@@ -212,6 +221,7 @@ _CHECKS: dict[T, Check] = {
     T.REVIEW_PROMPT: _review_prompt,
     T.REVIEW_REPLY: _review_reply,
     T.VENUE_NEW_REVIEW: _venue_reviews,
+    T.VENUE_WEEKLY_SUMMARY: _venue_still_owned,
     T.LEAGUE_FIXTURES: _league_exists,
     T.MATCH_CHANGED: _match_changes,
     T.MATCH_REMINDER: _match_reminder,

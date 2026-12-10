@@ -197,6 +197,21 @@ def _venue_new_review(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str
     return f"New review for {d['venue']}", f"{stars} from {r['author']}" + (f": “{excerpt}”" if excerpt else "")
 
 
+def _venue_weekly_summary(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    change = d.get("revenue_change")
+    trend = f" ({change:+d}%)" if isinstance(change, int) and change != 0 else ""
+    collect = d.get("to_collect")
+    if lc == "el":
+        body = f"{d['bookings']} κρατήσεις · {d['revenue']}{trend} · {d['occupancy']}% πληρότητα."
+        if collect:
+            body += f" {collect} μένουν να εισπραχθούν."
+        return f"Η εβδομάδα σου στο {d['venue']}", body
+    body = f"{d['bookings']} bookings · {d['revenue']}{trend} · {d['occupancy']}% full."
+    if collect:
+        body += f" {collect} still to collect."
+    return f"Your week at {d['venue']}", body
+
+
 def _league_fixtures(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
     if d.get("updated"):
         if lc == "el":
@@ -403,6 +418,7 @@ _RENDERERS: dict[T, Callable[[dict[str, Any], Locale, datetime], tuple[str, str]
     T.VENUE_BOOKING_CANCELLED: _venue_booking_cancelled,
     T.VENUE_PAYOUTS_READY: _venue_payouts_ready,
     T.VENUE_NEW_REVIEW: _venue_new_review,
+    T.VENUE_WEEKLY_SUMMARY: _venue_weekly_summary,
     T.LEAGUE_FIXTURES: _league_fixtures,
     T.MATCH_CHANGED: _match_changed,
     T.MATCH_REMINDER: _match_reminder,
@@ -437,6 +453,8 @@ def link_for(kind: T, d: dict[str, Any]) -> str:
             return f"sportspot://owner/venues/{d['company_id']}/edit"
         case T.VENUE_NEW_REVIEW:
             return f"sportspot://owner/venues/{d['company_id']}/reviews"
+        case T.VENUE_WEEKLY_SUMMARY:
+            return f"sportspot://owner/insights?company={d['company_id']}&period=week&date={d['week_start']}"
         case T.MATCH_REMINDER:
             return f"sportspot://matches/{d['match_id']}"
         case T.MATCH_CHANGED | T.MATCH_RESULTS:

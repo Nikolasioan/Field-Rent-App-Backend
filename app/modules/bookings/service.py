@@ -10,10 +10,11 @@ Invariants enforced here (never trusted from the client):
 import logging
 import secrets
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Select, func, select, update
+from sqlalchemy import ColumnElement, Select, and_, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -27,12 +28,17 @@ from app.modules.availability.service import busy_ranges, field_day_schedule
 from app.modules.bookings.models import (
     ACTIVE_BOOKING_STATUSES,
     Booking,
+    BookingSource,
     BookingStatus,
     CancelledBy,
     PaymentMethod,
     PaymentStatus,
 )
-from app.modules.bookings.notifications import booking_cancelled_emails, booking_confirmed_emails
+from app.modules.bookings.notifications import (
+    booking_cancelled_emails,
+    booking_confirmed_emails,
+    series_cancelled_email,
+)
 from app.modules.bookings.schemas import (
     BookingCompanyOut,
     BookingCreate,
@@ -41,9 +47,10 @@ from app.modules.bookings.schemas import (
     BookingFieldOut,
     BookingOut,
     BookingScope,
-    OwnerBookingCreate,
+    CancelScope,
     OwnerBookingOut,
     OwnerBookingsQuery,
+    OwnerBookingUpdate,
 )
 from app.modules.companies.models import Company
 from app.modules.fields.models import Field
@@ -68,7 +75,7 @@ def _with_relations(stmt: Select[Booking]) -> Select[Booking]:
 # --- Creation ------------------------------------------------------------------------------------
 
 
-async def _lock_field(session: AsyncSession, field_id: uuid.UUID) -> Field:
+async def lock_field(session: AsyncSession, field_id: uuid.UUID) -> Field:
     """Load an active field (of an active company) and lock it, serialising bookings per field."""
     field = await session.scalar(
         select(Field)
@@ -84,7 +91,7 @@ async def _lock_field(session: AsyncSession, field_id: uuid.UUID) -> Field:
     return field
 
 
-async def _resolve_slots(
+async def resolve_slots(
     session: AsyncSession, field: Field, start_at: datetime, slot_count: int, *, enforce_window: bool
 ) -> list[Slot]:
     settings = get_settings()
@@ -100,14 +107,22 @@ async def _resolve_slots(
     elif start_at + timedelta(days=1) < now:
         raise ValidationFailed("This slot is in the past", code="slot_in_past")
 
+    chain = await find_chain(session, field, start_at, slot_count)
+    if chain is None:
+        raise ValidationFailed("The selected time is not offered for this field", code="slot_not_offered")
+    return chain
+
+
+async def find_chain(session: AsyncSession, field: Field, start_at: datetime, slot_count: int) -> list[Slot] | None:
+    """The field's consecutive slots starting exactly at start_at, or None if that time isn't offered."""
+    tz = ZoneInfo(field.company.timezone)
+    local_day = start_at.astimezone(tz).date()
     schedule = await field_day_schedule(session, field, tz, local_day)
     chain = find_slot_chain(schedule.slots, start_at, slot_count)
     if chain is None:
         # The previous local day may own slots that cross midnight.
         previous = await field_day_schedule(session, field, tz, local_day - timedelta(days=1))
         chain = find_slot_chain(previous.slots, start_at, slot_count)
-    if chain is None:
-        raise ValidationFailed("The selected time is not offered for this field", code="slot_not_offered")
     return chain
 
 
@@ -123,7 +138,7 @@ async def _expire_stale_holds(session: AsyncSession, field_id: uuid.UUID) -> Non
     )
 
 
-async def _insert_booking(session: AsyncSession, booking: Booking, chain: list[Slot]) -> None:
+async def insert_booking(session: AsyncSession, booking: Booking, chain: list[Slot]) -> None:
     await _expire_stale_holds(session, booking.field_id)
     if await busy_ranges(session, booking.field_id, chain[0].start, chain[-1].end):
         raise Conflict("Sorry, this time was just booked by someone else", code="slot_taken")
@@ -157,7 +172,7 @@ async def create_booking(
             payment = await payments.payment_sheet_for(session, existing)
             return BookingCreatedOut(booking=booking_out(existing, user), payment=payment)
 
-    field = await _lock_field(session, data.field_id)
+    field = await lock_field(session, data.field_id)
     company = field.company
     if company.owner_id == user.id:
         raise Forbidden("Use the company bookings screen to book your own fields", code="own_company")
@@ -168,7 +183,7 @@ async def create_booking(
         raise ValidationFailed("This venue requires online payment", code="payment_method_unavailable")
 
     await _enforce_user_limits(session, user)
-    chain = await _resolve_slots(session, field, data.start_at, data.slot_count, enforce_window=True)
+    chain = await resolve_slots(session, field, data.start_at, data.slot_count, enforce_window=True)
     online = data.payment_method == PaymentMethod.ONLINE
     settings = get_settings()
 
@@ -194,7 +209,7 @@ async def create_booking(
     )
     booking.field = field
     booking.company = company
-    await _insert_booking(session, booking, chain)
+    await insert_booking(session, booking, chain)
 
     payment = None
     if online:
@@ -233,37 +248,6 @@ async def _enforce_user_limits(session: AsyncSession, user: User) -> None:
         raise ValidationFailed(
             "Please complete or cancel your pending payments first", code="too_many_pending_payments"
         )
-
-
-async def create_owner_booking(
-    session: AsyncSession, owner: User, field_id: uuid.UUID, data: OwnerBookingCreate
-) -> OwnerBookingOut:
-    from app.modules.fields.service import get_owned_field
-
-    await get_owned_field(session, field_id, owner)  # ownership check
-    field = await _lock_field(session, field_id)
-    chain = await _resolve_slots(session, field, data.start_at, data.slot_count, enforce_window=False)
-    booking = Booking(
-        field_id=field.id,
-        company_id=field.company_id,
-        user_id=None,
-        created_by_id=owner.id,
-        start_at=chain[0].start,
-        end_at=chain[-1].end,
-        slot_count=len(chain),
-        status=BookingStatus.CONFIRMED,
-        payment_method=PaymentMethod.ON_SITE,
-        payment_status=PaymentStatus.PAID if data.mark_paid else PaymentStatus.UNPAID,
-        price_cents=sum(s.price_cents for s in chain),
-        currency=get_settings().currency,
-        customer_name=data.customer_name,
-        customer_phone=data.customer_phone,
-        notes=data.notes,
-    )
-    booking.field = field
-    booking.company = field.company
-    await _insert_booking(session, booking, chain)
-    return owner_booking_out(booking)
 
 
 # --- Queries -------------------------------------------------------------------------------------
@@ -338,11 +322,35 @@ async def list_company_bookings(
         stmt = stmt.where(Booking.field_id == query.field_id)
     rows = (await session.scalars(_with_relations(stmt.order_by(Booking.start_at)))).all()
     now = utcnow()
-    return [
-        owner_booking_out(b)
-        for b in rows
-        if not (b.status == BookingStatus.PENDING_PAYMENT and b.hold_expires_at and b.hold_expires_at <= now)
-    ]
+    return await owner_bookings_out(
+        session,
+        [
+            b
+            for b in rows
+            if not (b.status == BookingStatus.PENDING_PAYMENT and b.hold_expires_at and b.hold_expires_at <= now)
+        ],
+    )
+
+
+UNPAID_LOOKBACK = timedelta(days=90)
+
+
+def owed_condition(now: datetime) -> ColumnElement[bool]:
+    """Played, pay-at-the-venue bookings nobody marked as paid: money the venue still has to collect."""
+    return and_(
+        Booking.status == BookingStatus.CONFIRMED,
+        Booking.payment_method == PaymentMethod.ON_SITE,
+        Booking.payment_status == PaymentStatus.UNPAID,
+        Booking.no_show.is_(False),
+        Booking.start_at <= now,
+        Booking.start_at > now - UNPAID_LOOKBACK,
+    )
+
+
+async def list_unpaid(session: AsyncSession, company: Company) -> list[OwnerBookingOut]:
+    stmt = select(Booking).where(Booking.company_id == company.id, owed_condition(utcnow()))
+    rows = (await session.scalars(_with_relations(stmt.order_by(Booking.start_at.desc()).limit(100)))).all()
+    return await owner_bookings_out(session, rows)
 
 
 # --- Cancellation --------------------------------------------------------------------------------
@@ -366,17 +374,45 @@ async def cancel_by_player(session: AsyncSession, user: User, booking_id: uuid.U
     return booking_out(booking, user)
 
 
-async def cancel_by_company(session: AsyncSession, owner: User, booking_id: uuid.UUID, reason: str) -> OwnerBookingOut:
+async def cancel_by_company(
+    session: AsyncSession, owner: User, booking_id: uuid.UUID, reason: str, scope: CancelScope = CancelScope.THIS
+) -> OwnerBookingOut:
     booking = await get_owned_booking(session, owner, booking_id, lock=True)
     if booking.status not in ACTIVE_BOOKING_STATUSES:
         raise Conflict("This booking is not active", code="not_cancellable")
     if booking.end_at < utcnow():
         raise Conflict("Past bookings can't be cancelled", code="not_cancellable")
-    await _cancel(session, booking, CancelledBy.COMPANY, reason)
-    return owner_booking_out(booking)
+    later: list[Booking] = []
+    if scope == CancelScope.FOLLOWING and booking.series_id is not None:
+        later = list(
+            (
+                await session.scalars(
+                    _with_relations(
+                        select(Booking).where(
+                            Booking.series_id == booking.series_id,
+                            Booking.company_id == booking.company_id,
+                            Booking.id != booking.id,
+                            Booking.start_at > booking.start_at,
+                            Booking.status == BookingStatus.CONFIRMED,
+                        )
+                    )
+                    .order_by(Booking.start_at)
+                    .with_for_update(of=Booking)
+                )
+            ).all()
+        )
+    # A whole series is one email to the customer, not one per week.
+    await _cancel(session, booking, CancelledBy.COMPANY, reason, email=not later)
+    for other in later:
+        await _cancel(session, other, CancelledBy.COMPANY, reason, email=False)
+    if later:
+        await series_cancelled_email(session, [booking, *later])
+    return await owner_booking_detail(session, booking)
 
 
-async def _cancel(session: AsyncSession, booking: Booking, by: CancelledBy, reason: str | None) -> None:
+async def _cancel(
+    session: AsyncSession, booking: Booking, by: CancelledBy, reason: str | None, *, email: bool = True
+) -> None:
     from app.modules.payments import service as payments
 
     booking.status = BookingStatus.CANCELLED
@@ -386,7 +422,7 @@ async def _cancel(session: AsyncSession, booking: Booking, by: CancelledBy, reas
     booking.hold_expires_at = None
     await payments.settle_cancellation(session, booking)
     await session.flush()
-    await booking_cancelled_emails(session, booking.id)
+    await booking_cancelled_emails(session, booking.id, email=email)
 
 
 # --- Closing a venue or a field ------------------------------------------------------------------
@@ -442,16 +478,46 @@ async def mark_paid(session: AsyncSession, owner: User, booking_id: uuid.UUID, p
         raise Conflict("Only confirmed bookings can be marked as paid", code="not_confirmed")
     booking.payment_status = PaymentStatus.PAID if paid else PaymentStatus.UNPAID
     await session.flush()
-    return owner_booking_out(booking)
+    return await owner_booking_detail(session, booking)
 
 
-async def update_internal_notes(
-    session: AsyncSession, owner: User, booking_id: uuid.UUID, notes: str | None
+async def mark_no_show(session: AsyncSession, owner: User, booking_id: uuid.UUID, no_show: bool) -> OwnerBookingOut:
+    """Nobody came. Only after the start time, and only for confirmed bookings. Money already paid
+    stays paid (the venue's cancellation policy covers it); an unpaid no-show is no longer owed."""
+    booking = await get_owned_booking(session, owner, booking_id, lock=True)
+    if booking.status != BookingStatus.CONFIRMED:
+        raise Conflict("Only confirmed bookings can be marked as a no-show", code="not_confirmed")
+    if booking.start_at > utcnow():
+        raise Conflict("A no-show can be marked once the booking has started", code="not_started")
+    booking.no_show = no_show
+    await session.flush()
+    return await owner_booking_detail(session, booking)
+
+
+_CUSTOMER_FIELDS = frozenset({"customer_name", "customer_phone", "customer_email", "price_cents"})
+
+
+async def update_owner_booking(
+    session: AsyncSession, owner: User, booking_id: uuid.UUID, data: OwnerBookingUpdate
 ) -> OwnerBookingOut:
     booking = await get_owned_booking(session, owner, booking_id, lock=True)
-    booking.internal_notes = notes
+    sent = data.model_fields_set
+    if "internal_notes" in sent:
+        booking.internal_notes = data.internal_notes
+    changes = sent & _CUSTOMER_FIELDS
+    if changes:
+        if booking.source == BookingSource.APP:
+            raise Forbidden("A player's own booking keeps the details and price they booked with", code="app_booking")
+        if booking.status != BookingStatus.CONFIRMED:
+            raise Conflict("Only confirmed bookings can be changed", code="not_confirmed")
+        price_changes = "price_cents" in changes and data.price_cents != booking.price_cents
+        if price_changes and booking.payment_status == PaymentStatus.PAID:
+            raise Conflict("Mark the booking unpaid before changing its price", code="already_paid")
+        for name in changes:
+            value = getattr(data, name)
+            setattr(booking, name, str(value) if name == "customer_email" and value is not None else value)
     await session.flush()
-    return owner_booking_out(booking)
+    return await owner_booking_detail(session, booking)
 
 
 # --- Mapping -------------------------------------------------------------------------------------
@@ -527,9 +593,38 @@ def booking_out(booking: Booking, viewer: User) -> BookingOut:
     return BookingOut.model_validate(data)
 
 
-def owner_booking_out(booking: Booking) -> OwnerBookingOut:
+def owner_booking_out(booking: Booking, series_remaining: int = 0) -> OwnerBookingOut:
+    now = utcnow()
     data = _base_out(booking)
-    data["can_cancel"] = booking.status in ACTIVE_BOOKING_STATUSES and booking.end_at > utcnow()
+    data["can_cancel"] = booking.status in ACTIVE_BOOKING_STATUSES and booking.end_at > now
     data["internal_notes"] = booking.internal_notes
-    data["created_by_company"] = booking.user_id is None
+    data["created_by_company"] = booking.source != BookingSource.APP
+    data["source"] = booking.source
+    data["series_id"] = booking.series_id
+    data["series_remaining"] = series_remaining
+    data["no_show"] = booking.no_show
+    data["can_mark_no_show"] = booking.status == BookingStatus.CONFIRMED and booking.start_at <= now
     return OwnerBookingOut.model_validate(data)
+
+
+async def owner_bookings_out(session: AsyncSession, bookings: Sequence[Booking]) -> list[OwnerBookingOut]:
+    """Owner views, with how many later weeks each series booking still has."""
+    series = {b.series_id for b in bookings if b.series_id is not None}
+    starts: dict[uuid.UUID, list[datetime]] = {}
+    if series:
+        rows = await session.execute(
+            select(Booking.series_id, Booking.start_at).where(
+                Booking.series_id.in_(series), Booking.status == BookingStatus.CONFIRMED
+            )
+        )
+        for series_id, start_at in rows.all():
+            if series_id is not None:
+                starts.setdefault(series_id, []).append(start_at)
+    return [
+        owner_booking_out(b, sum(1 for s in starts.get(b.series_id, []) if s > b.start_at) if b.series_id else 0)
+        for b in bookings
+    ]
+
+
+async def owner_booking_detail(session: AsyncSession, booking: Booking) -> OwnerBookingOut:
+    return (await owner_bookings_out(session, [booking]))[0]
