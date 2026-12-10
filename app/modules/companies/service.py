@@ -1,15 +1,17 @@
 import uuid
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Iterable, Sequence
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import Select, and_, distinct, func, literal, select
+from sqlalchemy import Select, and_, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
 from app.core.errors import NotFound, ValidationFailed
 from app.core.schemas import Page, PageParams
+from app.modules.availability.models import AvailabilityRule
 from app.modules.companies.geo import distance_km, within_radius
 from app.modules.companies.models import Company
 from app.modules.companies.schemas import (
@@ -57,12 +59,26 @@ async def search_companies(
     sort: CompanySort = CompanySort.RECOMMENDED,
     favorites_only: bool = False,
 ) -> Page[CompanySummaryOut]:
+    # "From" price: the cheapest slot players can book, so off-peak prices in the opening hours count.
+    rule_prices = (
+        select(AvailabilityRule.field_id, func.min(AvailabilityRule.price_cents).label("min_rule_price"))
+        .where(
+            AvailabilityRule.is_active.is_(True),
+            AvailabilityRule.price_cents.is_not(None),
+            or_(AvailabilityRule.valid_until.is_(None), AvailabilityRule.valid_until >= func.current_date()),
+        )
+        .group_by(AvailabilityRule.field_id)
+        .subquery()
+    )
     fields_agg = (
         select(
             Field.company_id.label("company_id"),
-            func.array_agg(distinct(Field.sport)).label("sports"),
-            func.min(Field.base_price_cents).label("min_price"),
+            func.array_agg(Field.sport).label("sports"),  # one per field: ordered by use below
+            func.min(
+                func.least(Field.base_price_cents, func.coalesce(rule_prices.c.min_rule_price, Field.base_price_cents))
+            ).label("min_price"),
         )
+        .outerjoin(rule_prices, rule_prices.c.field_id == Field.id)
         .where(Field.is_active.is_(True))
         .group_by(Field.company_id)
     )
@@ -246,6 +262,13 @@ async def _favorite_ids(session: AsyncSession, user: User | None, ids: Sequence[
     return set(rows.all())
 
 
+def sports_by_use(sports: Iterable[Sport]) -> list[Sport]:
+    """Each sport once, the venue's main sport (most fields) first; ties in the usual sport order."""
+    counts = Counter(sports)
+    order = list(Sport)
+    return sorted(counts, key=lambda sport: (-counts[sport], order.index(sport)))
+
+
 def _summary(
     company: Company, sports: list[str] | None, min_price: int | None, distance: float | None, is_favorite: bool
 ) -> CompanySummaryOut:
@@ -258,7 +281,7 @@ def _summary(
         cover_url=media_url(company.cover_path),
         rating_avg=float(company.rating_avg),
         rating_count=company.rating_count,
-        sports=sorted(Sport(s) for s in (sports or [])),
+        sports=sports_by_use(Sport(s) for s in (sports or [])),
         min_price_cents=min_price,
         currency=get_settings().currency,
         latitude=company.latitude,
@@ -283,7 +306,7 @@ def _detail[T: CompanyDetailOut](
             None,
             is_favorite,
         ).model_dump(),
-        "sports": sorted({f.sport for f in active}),
+        "sports": sports_by_use(f.sport for f in active),
         "description": company.description,
         "postal_code": company.postal_code,
         "country": company.country,

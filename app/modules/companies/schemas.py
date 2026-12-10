@@ -100,7 +100,7 @@ class CompanySummaryOut(ResponseModel):
     cover_url: str | None
     rating_avg: float
     rating_count: int
-    sports: list[Sport]
+    sports: list[Sport] = PydField(description="Each sport once, the main sport (most fields) first")
     min_price_cents: int | None
     currency: str
     latitude: float | None

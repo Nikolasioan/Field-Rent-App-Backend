@@ -8,6 +8,7 @@ os.environ.update(
         "TEST_DATABASE_URL", "postgresql+asyncpg://sportspot:sportspot@localhost:5432/sportspot_test"
     ),
     REDIS_URL="",
+    RATE_LIMITS_ENABLED="true",  # tests check the limits, whatever a local .env says
     MEDIA_ROOT=tempfile.mkdtemp(prefix="sportspot-media-"),
     STRIPE_PUBLISHABLE_KEY="pk_test_dummy",
     LOG_LEVEL="WARNING",
