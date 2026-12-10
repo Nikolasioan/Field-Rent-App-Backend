@@ -9,6 +9,7 @@ from app.core.schemas import LongText, Phone, RequestModel, ResponseModel
 from app.modules.companies.models import Amenity
 from app.modules.fields.models import Sport
 from app.modules.fields.schemas import FieldOut
+from app.modules.promotions.schemas import DealOut
 from app.modules.recommendations.schemas import RecommendationOut
 
 CompanyName = Annotated[str, StringConstraints(min_length=2, max_length=120)]
@@ -113,6 +114,8 @@ class CompanySummaryOut(ResponseModel):
     longitude: float | None
     distance_km: float | None = None
     is_favorite: bool = False
+    # The venue's biggest running deal, for the "Deal" badge on its card.
+    deal: DealOut | None = None
     # Only in the "Recommended" order: why this venue is suggested to this person.
     recommendation: RecommendationOut | None = None
 
@@ -134,6 +137,7 @@ class CompanyDetailOut(CompanySummaryOut):
     allow_on_site_payment: bool
     online_payment_available: bool
     fields: list[FieldOut]
+    deals: list[DealOut] = PydField(default_factory=list)  # running automatic deals (players' view)
 
 
 class OwnerCompanyOut(CompanyDetailOut):

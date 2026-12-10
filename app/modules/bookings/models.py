@@ -24,6 +24,7 @@ from app.db.types import pg_enum
 if TYPE_CHECKING:
     from app.modules.companies.models import Company
     from app.modules.fields.models import Field
+    from app.modules.promotions.models import Promotion
 
 
 class BookingStatus(StrEnum):
@@ -69,6 +70,8 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("end_at > start_at", name="end_after_start"),
         CheckConstraint("price_cents >= 0", name="price_non_negative"),
+        CheckConstraint("discount_cents >= 0", name="discount_non_negative"),
+        CheckConstraint("promotion_id IS NOT NULL OR discount_cents = 0", name="discount_has_promotion"),
         # The database itself guarantees no double booking, even under concurrent requests.
         ExcludeConstraint(
             ("field_id", "="),
@@ -83,6 +86,7 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Index("ix_bookings_field_start", "field_id", "start_at"),
         Index("ix_bookings_status_start", "status", "start_at"),  # reminder and review-prompt scans
         Index("ix_bookings_series", "series_id", "start_at", postgresql_where=text("series_id IS NOT NULL")),
+        Index("ix_bookings_promotion", "promotion_id", postgresql_where=text("promotion_id IS NOT NULL")),
         CheckConstraint("source = 'app' OR user_id IS NULL", name="manual_has_no_player"),
     )
 
@@ -112,7 +116,12 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     payment_status: Mapped[PaymentStatus] = mapped_column(
         pg_enum(PaymentStatus, "payment_status"), default=PaymentStatus.UNPAID
     )
-    price_cents: Mapped[int] = mapped_column(Integer)
+    price_cents: Mapped[int] = mapped_column(Integer)  # what the player pays, after any discount
+    # The promotion that lowered the price, and by how much (price before it: price + discount).
+    promotion_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("promotions.id", ondelete="SET NULL")
+    )
+    discount_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     currency: Mapped[str] = mapped_column(String(3))
     hold_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -129,5 +138,6 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     idempotency_key: Mapped[str | None] = mapped_column(String(64))
 
+    promotion: Mapped["Promotion | None"] = relationship(lazy="raise")
     field: Mapped["Field"] = relationship(lazy="raise")
     company: Mapped["Company"] = relationship(lazy="raise")

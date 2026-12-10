@@ -132,7 +132,8 @@ class SlotOut(ResponseModel):
     end_at: datetime
     local_start: time
     local_end: time
-    price_cents: int
+    price_cents: int  # what a booking of this slot costs, with any deal that applies
+    original_price_cents: int | None = None  # the price before a deal, when price_cents has one
     status: SlotStatus
 
 
@@ -144,6 +145,8 @@ class DayAvailabilityOut(ResponseModel):
     closed: bool
     note: str | None
     slots: list[SlotOut]
+    # A deal that applies only to bookings of at least this many minutes (longer than one slot).
+    deal_min_minutes: int | None = None
 
 
 class DaySummaryOut(ResponseModel):

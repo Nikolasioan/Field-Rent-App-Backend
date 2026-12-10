@@ -30,6 +30,8 @@ class BookingCreate(RequestModel):
     payment_method: PaymentMethod
     notes: Notes | None = None
     contact_phone: Phone | None = None  # defaults to the profile phone
+    # A discount code typed at checkout. The server decides the price; see promotions/service.py.
+    promo_code: Annotated[str, StringConstraints(min_length=1, max_length=40)] | None = None
 
 
 # A price the venue agreed with the customer, for the whole booking (not per slot).
@@ -156,6 +158,12 @@ class BookingCustomerOut(ResponseModel):
     is_registered: bool
 
 
+class BookingPromotionOut(ResponseModel):
+    id: uuid.UUID
+    name: str
+    code: str | None
+
+
 class BookingOut(ResponseModel):
     id: uuid.UUID
     reference: str
@@ -163,6 +171,8 @@ class BookingOut(ResponseModel):
     payment_method: PaymentMethod
     payment_status: PaymentStatus
     price_cents: int
+    discount_cents: int = 0  # taken off by a promotion; the price before it is price + discount
+    promotion: BookingPromotionOut | None = None
     currency: str
     start_at: datetime
     end_at: datetime

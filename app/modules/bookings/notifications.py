@@ -34,7 +34,10 @@ def _when(booking: Booking) -> str:
 
 
 def _price(booking: Booking) -> str:
-    return f"{booking.price_cents / 100:.2f} {booking.currency.upper()}"
+    price = f"{booking.price_cents / 100:.2f} {booking.currency.upper()}"
+    if booking.discount_cents:
+        return f"{price}, {booking.discount_cents / 100:.2f} {booking.currency.upper()} off with a promotion"
+    return price
 
 
 def _company_contact(company: Company) -> str:

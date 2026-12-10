@@ -212,6 +212,17 @@ def _venue_weekly_summary(d: dict[str, Any], lc: Locale, now: datetime) -> tuple
     return f"Your week at {d['venue']}", body
 
 
+def _deal_nearby(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    off = f"{d['percent']}%" if d.get("percent") else d.get("amount", "")
+    when_text = d.get("when_el" if lc == "el" else "when_en") or ""
+    if lc == "el":
+        title = f"Προσφορά στο {d['venue']}: -{off}"
+        return title, f"{d['name']}" + (f" · {when_text}" if when_text else "") + ". Πάτα για να κλείσεις."
+    return f"Deal at {d['venue']}: {off} off", f"{d['name']}" + (
+        f" · {when_text}" if when_text else ""
+    ) + ". Tap to book."
+
+
 def _league_fixtures(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
     if d.get("updated"):
         if lc == "el":
@@ -432,6 +443,7 @@ _RENDERERS: dict[T, Callable[[dict[str, Any], Locale, datetime], tuple[str, str]
     T.LEAGUE_COORDINATORS: _league_coordinators,
     T.NEW_SIGN_IN: _new_sign_in,
     T.SECURITY: _security,
+    T.DEAL_NEARBY: _deal_nearby,
 }
 
 
@@ -453,6 +465,8 @@ def link_for(kind: T, d: dict[str, Any]) -> str:
             return f"sportspot://owner/venues/{d['company_id']}/edit"
         case T.VENUE_NEW_REVIEW:
             return f"sportspot://owner/venues/{d['company_id']}/reviews"
+        case T.DEAL_NEARBY:
+            return f"sportspot://venues/{d['company_id']}"
         case T.VENUE_WEEKLY_SUMMARY:
             return f"sportspot://owner/insights?company={d['company_id']}&period=week&date={d['week_start']}"
         case T.MATCH_REMINDER:

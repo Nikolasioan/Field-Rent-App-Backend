@@ -208,8 +208,10 @@ async def queue_match_reminders() -> None:
 
 async def run_scheduled() -> None:
     from app.modules.insights.weekly import queue_weekly_summaries
+    from app.modules.promotions.announcements import announce_new_deals
 
     await queue_booking_reminders()
     await queue_review_prompts()
     await queue_match_reminders()
     await queue_weekly_summaries()
+    await announce_new_deals()

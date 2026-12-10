@@ -213,6 +213,22 @@ async def _venue_still_owned(session: AsyncSession, n: Notification) -> Data | N
     return n.data if company is not None and company.owner_id == n.user_id else None
 
 
+async def _deal_still_on(session: AsyncSession, n: Notification) -> Data | None:
+    """A deal is announced only while players can still get it, at a venue that is still open."""
+    from app.modules.companies.models import Company
+    from app.modules.promotions.models import Promotion
+    from app.modules.promotions.rules import PromotionState, state
+    from app.modules.promotions.service import local_today, uses_of
+
+    promotion_id = _id(n.data.get("promotion_id"))
+    promo = await session.get(Promotion, promotion_id) if promotion_id else None
+    company = await session.get(Company, promo.company_id) if promo else None
+    if promo is None or company is None or not company.is_active:
+        return None
+    uses = (await uses_of(session, [promo.id])).get(promo.id, 0)
+    return n.data if state(promo, local_today(company), uses) == PromotionState.RUNNING else None
+
+
 _CHECKS: dict[T, Check] = {
     T.BOOKING_CONFIRMED: _booking_still_on,
     T.BOOKING_REMINDER_DAY: _booking_still_on,
@@ -231,6 +247,7 @@ _CHECKS: dict[T, Check] = {
     T.LEAGUE_REMOVED: _still_removed,
     T.LEAGUE_ROLE_REMOVED: _still_member_only,
     T.LEAGUE_COORDINATORS: _league_exists,
+    T.DEAL_NEARBY: _deal_still_on,
 }
 
 
