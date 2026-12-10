@@ -510,7 +510,8 @@ async def update_owner_booking(
             raise Forbidden("A player's own booking keeps the details and price they booked with", code="app_booking")
         if booking.status != BookingStatus.CONFIRMED:
             raise Conflict("Only confirmed bookings can be changed", code="not_confirmed")
-        if "price_cents" in changes and booking.payment_status == PaymentStatus.PAID:
+        price_changes = "price_cents" in changes and data.price_cents != booking.price_cents
+        if price_changes and booking.payment_status == PaymentStatus.PAID:
             raise Conflict("Mark the booking unpaid before changing its price", code="already_paid")
         for name in changes:
             value = getattr(data, name)

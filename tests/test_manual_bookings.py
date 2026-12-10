@@ -184,6 +184,8 @@ async def test_no_shows_payments_and_editing(client: AsyncClient) -> None:
     assert edited.json()["price_cents"] == 3500
     assert (await client.patch(url, headers=h, json={"customer_name": None})).status_code == 422
     await client.post(f"{url}/paid", headers=h)
+    same = await client.patch(url, headers=h, json={"price_cents": 3500, "customer_phone": None})
+    assert same.status_code == 200 and same.json()["customer"]["phone"] is None  # unchanged price is fine
     paid_edit = await client.patch(url, headers=h, json={"price_cents": 1})
     assert paid_edit.status_code == 409 and paid_edit.json()["error"]["code"] == "already_paid"
 
