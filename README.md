@@ -43,7 +43,10 @@ manage their fields, opening hours and bookings in the same app.
 - Push notifications for the moments that matter: booking confirmed or cancelled, reminders the day
   before and two hours before a game, a review prompt after playing, replies to your reviews; for
   venues new bookings, cancellations, new reviews and payouts ready; for followed leagues and teams
-  new fixtures, match changes, results and match-day reminders; new sign-ins and security changes.
+  new fixtures, match changes, results and match-day reminders; leagues: invitations, join requests
+  and their answers, being removed from a league or losing a coordinator role, and (for main
+  coordinators, grouped) people becoming coordinators, stepping down or leaving; new sign-ins and
+  security changes. Members leaving or declining an invitation stay silent.
 - Professional delivery rules: quiet hours in the person's timezone, hourly and daily caps,
   low-priority messages only in the daytime, bursts merged into one ("3 new results"), duplicates
   suppressed, reminders withdrawn when a booking is cancelled, stale messages dropped.

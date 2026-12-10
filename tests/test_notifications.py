@@ -195,6 +195,16 @@ def test_every_type_renders_in_both_languages() -> None:
             "reason": None,
         },
         NotificationType.LEAGUE_COORDINATOR_LEFT: {"league_id": "l", "league": "Cup", "name": "Nikos K."},
+        NotificationType.LEAGUE_REMOVED: {"league_id": "l", "league": "Cup", "public": False},
+        NotificationType.LEAGUE_ROLE_REMOVED: {"league_id": "l", "league": "Cup", "by": "Nikos K."},
+        NotificationType.LEAGUE_COORDINATORS: {
+            "league_id": "l",
+            "league": "Cup",
+            "items": [
+                {"user_id": "a", "name": "Maria P.", "change": "joined", "role": "coordinator"},
+                {"user_id": "b", "name": "Nikos K.", "change": "stepped_down", "role": "member"},
+            ],
+        },
         NotificationType.NEW_SIGN_IN: {"device": "Pixel 9"},
         NotificationType.SECURITY: {"event": "provider_linked", "detail": "google"},
     }

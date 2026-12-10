@@ -278,6 +278,10 @@ async def change_role(
     target.role = role
     target.role_since = utcnow()
     await session.flush()
+    if member_id == user.id:
+        await events.coordinators_changed(session, league, user, "stepped_down", role.value)
+    else:
+        await events.coordinator_role_removed(session, league, member_id, user)
 
 
 async def remove_member(session: AsyncSession, league_id: uuid.UUID, member_id: uuid.UUID, user: User) -> None:
@@ -297,6 +301,7 @@ async def remove_member(session: AsyncSession, league_id: uuid.UUID, member_id: 
         raise Forbidden("Only a main coordinator can remove a coordinator", code="main_coordinator_only")
     await _drop_member(session, league, member_id)
     await session.flush()
+    await events.member_removed(session, league, member_id)
 
 
 async def reset_code(session: AsyncSession, league_id: uuid.UUID, user: User) -> InviteCodeOut:
@@ -374,10 +379,14 @@ async def _my_invite(session: AsyncSession, invite_id: uuid.UUID, user: User) ->
 async def accept_invitation(session: AsyncSession, invite_id: uuid.UUID, user: User) -> uuid.UUID:
     item = await _my_invite(session, invite_id, user)
     league = await get_league(session, item.league_id, for_update=True)
+    before = await role_of(session, league.id, user)
     await add_member(session, league, user.id, item.role)
     await session.delete(item)
     await follow_quietly(session, user.id, league_id=league.id)
     await session.flush()
+    # A new member stays quiet; a new coordinator is news for the main coordinators.
+    if item.role.runs_league and (before is None or before.rank < item.role.rank):
+        await events.coordinators_changed(session, league, user, "joined", item.role.value)
     return league.id
 
 
@@ -436,6 +445,9 @@ async def leave(session: AsyncSession, league_id: uuid.UUID, user: User) -> None
         raise Conflict("Make someone else main coordinator first", code="last_main_coordinator")
     await _drop_member(session, league, user.id)
     await session.flush()
+    # A member leaving stays quiet; a coordinator leaving is news for the main coordinators.
+    if membership.role.runs_league:
+        await events.coordinators_changed(session, league, user, "left", membership.role.value)
 
 
 # ---------------------------------------------------------------- accounts going away

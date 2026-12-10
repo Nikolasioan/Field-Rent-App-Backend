@@ -387,3 +387,45 @@ async def new_sign_in(session: AsyncSession, user: "User", device_name: str | No
         {"device": device_name, "at": at.isoformat()},
         expires_at=at + timedelta(days=1),
     )
+
+
+async def member_removed(session: AsyncSession, league: "League", member_id: uuid.UUID) -> None:
+    """Someone else took this person out of the league."""
+    await notify(
+        session,
+        member_id,
+        T.LEAGUE_REMOVED,
+        {"league_id": str(league.id), "league": league.name, "public": league.is_public},
+    )
+
+
+async def coordinator_role_removed(
+    session: AsyncSession, league: "League", member_id: uuid.UUID, actor: "User"
+) -> None:
+    """A main coordinator made this coordinator a plain member again."""
+    await notify(
+        session,
+        member_id,
+        T.LEAGUE_ROLE_REMOVED,
+        {"league_id": str(league.id), "league": league.name, "by": actor.full_name},
+    )
+
+
+async def coordinators_changed(session: AsyncSession, league: "League", person: "User", change: str, role: str) -> None:
+    """Tell the other main coordinators who joined as, or stopped being, a coordinator.
+
+    ``change`` is ``joined`` (accepted an invitation to ``role``), ``stepped_down`` (now ``role``)
+    or ``left``. Changes close together become one notification, one line per person.
+    """
+    await notify(
+        session,
+        await league_runners(session, league.id, main_only=True) - {person.id},
+        T.LEAGUE_COORDINATORS,
+        {
+            "league_id": str(league.id),
+            "league": league.name,
+            "items": [{"user_id": str(person.id), "name": person.full_name, "change": change, "role": role}],
+        },
+        batch_key=f"coordinators:{league.id}",
+        item_key="user_id",
+    )

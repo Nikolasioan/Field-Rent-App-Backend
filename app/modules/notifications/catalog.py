@@ -57,6 +57,9 @@ class NotificationType(StrEnum):
     LEAGUE_JOIN_REQUEST = "league_join_request"  # organizers: a team asks to join
     LEAGUE_JOIN_ANSWERED = "league_join_answered"  # your team's request was approved or declined
     LEAGUE_COORDINATOR_LEFT = "league_coordinator_left"  # main coordinators: another one's account was deleted
+    LEAGUE_REMOVED = "league_removed"  # you were taken out of a league
+    LEAGUE_ROLE_REMOVED = "league_role_removed"  # a main coordinator took your coordinator role away
+    LEAGUE_COORDINATORS = "league_coordinators"  # main coordinators: someone joined as, or stopped being, a coordinator
     NEW_SIGN_IN = "new_sign_in"
     SECURITY = "security"
 
@@ -96,6 +99,10 @@ SPECS: dict[NotificationType, Spec] = {
     NotificationType.LEAGUE_JOIN_REQUEST: Spec(Category.LEAGUES, Urgency.HIGH, throttle_seconds=10 * 60),
     NotificationType.LEAGUE_JOIN_ANSWERED: Spec(Category.LEAGUES, Urgency.HIGH),
     NotificationType.LEAGUE_COORDINATOR_LEFT: Spec(Category.LEAGUES, Urgency.LOW),
+    NotificationType.LEAGUE_REMOVED: Spec(Category.LEAGUES, Urgency.HIGH),
+    NotificationType.LEAGUE_ROLE_REMOVED: Spec(Category.LEAGUES, Urgency.HIGH),
+    # Good to know, never urgent: changes within half an hour arrive as one notification.
+    NotificationType.LEAGUE_COORDINATORS: Spec(Category.LEAGUES, Urgency.LOW, batch_seconds=30 * 60),
     NotificationType.NEW_SIGN_IN: Spec(Category.ACCOUNT, Urgency.CRITICAL),
     NotificationType.SECURITY: Spec(Category.ACCOUNT, Urgency.CRITICAL),
 }
