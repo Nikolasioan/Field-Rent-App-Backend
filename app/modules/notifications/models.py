@@ -46,6 +46,9 @@ class NotificationSettings(Base):
     quiet_end: Mapped[time] = mapped_column(Time, default=time(8, 0), server_default="08:00")
     # IANA time zone of the person's phone, updated whenever the app registers for pushes.
     timezone: Mapped[str] = mapped_column(String(64), default="Europe/Athens", server_default="Europe/Athens")
+    # When the person last opened the inbox: the bell counts only what arrived after that, so
+    # looking clears the badge while the entries themselves stay unread until opened.
+    inbox_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class DeliveryStatus(StrEnum):

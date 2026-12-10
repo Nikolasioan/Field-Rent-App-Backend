@@ -413,7 +413,7 @@ async def test_hourly_cap(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) 
     await delivered()
     assert len(sent_to(token)) == 2
     unread = (await client.get(f"{API}/me/notifications/unread-count", headers=player["headers"])).json()
-    assert unread == {"unread": 3}  # the third one is in the inbox
+    assert unread == {"unread": 3, "unseen": 3}  # the third one is in the inbox
 
 
 def test_day_before_reminder_goes_out_the_evening_before() -> None:
@@ -624,6 +624,28 @@ async def test_inbox_read_state_is_private(client: AsyncClient) -> None:
     assert resp.status_code == 404
     resp = await client.post(f"{API}/me/notifications/{nid}/read", headers=h)
     assert resp.status_code == 204
-    assert (await client.get(f"{API}/me/notifications/unread-count", headers=h)).json() == {"unread": 0}
+    assert (await client.get(f"{API}/me/notifications/unread-count", headers=h)).json() == {"unread": 0, "unseen": 0}
     resp = await client.post(f"{API}/me/notifications/read-all", headers=h)
     assert resp.status_code == 204
+
+
+async def test_opening_the_inbox_clears_the_badge_but_keeps_entries_unread(client: AsyncClient) -> None:
+    venue = await setup_venue(client)
+    player = await register(client)
+    h = player["headers"]
+    await add_device(client, player)
+    for hour in (10, 12):
+        await book(client, venue, player, hour)
+    await delivered()
+    count = f"{API}/me/notifications/unread-count"
+    assert (await client.get(count, headers=h)).json() == {"unread": 2, "unseen": 2}
+
+    assert (await client.post(f"{API}/me/notifications/seen", headers=h)).status_code == 204
+    assert (await client.get(count, headers=h)).json() == {"unread": 2, "unseen": 0}  # badge gone
+    inbox = (await client.get(f"{API}/me/notifications", headers=h)).json()
+    assert [item["read"] for item in inbox["items"]] == [False, False]  # still highlighted
+
+    await book(client, venue, player, 14)  # something new arrives: the badge shows just that
+    await delivered()
+    assert (await client.get(count, headers=h)).json() == {"unread": 3, "unseen": 1}
+    assert (await client.post(f"{API}/me/notifications/seen")).status_code == 401
