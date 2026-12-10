@@ -1,10 +1,19 @@
-"""Who belongs to a league: invitations by email, the invite code, leaving and removing members.
+"""Who belongs to a league and with which role: invitations, the invite code, roles, leaving and removing.
 
-A private league can be read only by its organizer and members. People become members by accepting
-an invitation, by entering the league's invite code, or when the organizer approves their team's join
-request (public leagues). Members may leave at any time; the organizer may remove them at any time.
-A team they brought in stays in the league (its results are part of the competition), the organizer
-just looks after it from then on.
+Roles (see ``LeagueRole``):
+
+- Main coordinators can do everything: change the league's settings, delete it, and invite people to
+  become coordinators or main coordinators. A league can have several. A main coordinator can't take
+  another main coordinator's role away, only their own, and the last one can't step down or leave
+  until someone else is main coordinator.
+- Coordinators run the competition (teams, fixtures, results, join requests, members). They can step
+  down at any time, and a main coordinator can take their role away at any time.
+- Members see the league (private leagues are visible only to members) and manage their own team.
+
+People become members by accepting an invitation, by entering a private league's invite code, or when
+their team's join request is approved. Raising someone's role is always an invitation they accept;
+lowering it happens at once. A team someone brought in stays in the league when they go (its results
+are part of the competition); the coordinators look after it from then on.
 """
 
 import secrets
@@ -14,18 +23,29 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import Conflict, NotFound
-from app.modules.leagues.access import get_league, get_organized_league, is_member, is_organizer
+from app.core.errors import Conflict, Forbidden, NotFound
+from app.core.time import utcnow
+from app.modules.leagues.access import get_league, get_organized_league, is_member, role_of
 from app.modules.leagues.follows import follow_quietly, unfollow_everything_in
-from app.modules.leagues.models import League, LeagueInvite, LeagueMember, Team
+from app.modules.leagues.models import (
+    JoinRequest,
+    JoinRequestStatus,
+    League,
+    LeagueInvite,
+    LeagueMember,
+    LeagueRole,
+    Team,
+)
 from app.modules.leagues.schemas import (
     InviteCodeOut,
+    InviteCreate,
     InviteOut,
     LeagueInvitationOut,
     LeaguePreviewOut,
     MemberOut,
     MembersOut,
 )
+from app.modules.leagues.service import main_coordinator_names
 from app.modules.notifications import events
 from app.modules.users.models import User
 
@@ -40,31 +60,46 @@ def normalize_code(code: str) -> str:
     return "".join(ch for ch in code.upper() if ch.isalnum())
 
 
-async def _member_count(session: AsyncSession, league_id: uuid.UUID) -> int:
-    return await session.scalar(select(func.count()).where(LeagueMember.league_id == league_id)) or 0
-
-
-async def add_member(session: AsyncSession, league: League, user_id: uuid.UUID) -> None:
-    """Make someone a member (idempotent). The league must be locked by the caller."""
-    if league.organizer_id == user_id:
-        return
-    exists = await session.scalar(
-        select(LeagueMember.user_id).where(LeagueMember.league_id == league.id, LeagueMember.user_id == user_id)
+async def _membership(session: AsyncSession, league_id: uuid.UUID, user_id: uuid.UUID) -> LeagueMember | None:
+    return await session.scalar(
+        select(LeagueMember)
+        .where(LeagueMember.league_id == league_id, LeagueMember.user_id == user_id)
+        .with_for_update()
     )
-    if exists is not None:
+
+
+async def _main_count(session: AsyncSession, league_id: uuid.UUID) -> int:
+    return (
+        await session.scalar(
+            select(func.count()).where(LeagueMember.league_id == league_id, LeagueMember.role == LeagueRole.MAIN)
+        )
+        or 0
+    )
+
+
+async def add_member(
+    session: AsyncSession, league: League, user_id: uuid.UUID, role: LeagueRole = LeagueRole.MEMBER
+) -> None:
+    """Make someone a member, or raise their role (never lowers it). The league must be locked."""
+    current = await _membership(session, league.id, user_id)
+    if current is not None:
+        if role.rank > current.role.rank:
+            current.role = role
+            current.role_since = utcnow()
         return
-    if await _member_count(session, league.id) >= MAX_MEMBERS:
+    count = await session.scalar(select(func.count()).where(LeagueMember.league_id == league.id)) or 0
+    if count >= MAX_MEMBERS:
         raise Conflict(f"A league can have up to {MAX_MEMBERS} members", code="member_limit")
-    await session.execute(insert(LeagueMember).values(league_id=league.id, user_id=user_id).on_conflict_do_nothing())
+    await session.execute(
+        insert(LeagueMember).values(league_id=league.id, user_id=user_id, role=role).on_conflict_do_nothing()
+    )
 
 
 async def _drop_member(session: AsyncSession, league: League, user_id: uuid.UUID) -> None:
-    deleted = await session.execute(
+    await session.execute(
         delete(LeagueMember).where(LeagueMember.league_id == league.id, LeagueMember.user_id == user_id)
     )
-    if deleted.rowcount == 0:  # type: ignore[attr-defined]
-        raise NotFound("Member not found")
-    # Their team stays in the competition; the organizer looks after its players from now on.
+    # Their team stays in the competition; the coordinators look after its players from now on.
     await session.execute(
         update(Team).where(Team.league_id == league.id, Team.manager_id == user_id).values(manager_id=None)
     )
@@ -72,14 +107,16 @@ async def _drop_member(session: AsyncSession, league: League, user_id: uuid.UUID
         await unfollow_everything_in(session, league.id, user_id)
 
 
-# ---------------------------------------------------------------- organizer
+# ---------------------------------------------------------------- running the league
 
 
 async def list_members(session: AsyncSession, league_id: uuid.UUID, user: User) -> MembersOut:
     league = await get_organized_league(session, league_id, user, for_update=False)
+    my_role = await role_of(session, league.id, user)
+    assert my_role is not None
     rows = (
         await session.execute(
-            select(User.id, User.full_name, LeagueMember.created_at)
+            select(User.id, User.full_name, LeagueMember.role, LeagueMember.created_at)
             .join(LeagueMember, LeagueMember.user_id == User.id)
             .where(LeagueMember.league_id == league.id)
             .order_by(LeagueMember.created_at)
@@ -99,12 +136,21 @@ async def list_members(session: AsyncSession, league_id: uuid.UUID, user: User) 
             select(LeagueInvite).where(LeagueInvite.league_id == league.id).order_by(LeagueInvite.created_at.desc())
         )
     ).all()
+    members = [
+        MemberOut(
+            user_id=row.id,
+            name=row.full_name,
+            role=row.role,
+            teams=sorted(teams.get(row.id, [])),
+            joined_at=row.created_at,
+        )
+        for row in rows
+    ]
+    members.sort(key=lambda m: -m.role.rank)  # main coordinators, then coordinators, then members
     return MembersOut(
-        members=[
-            MemberOut(user_id=row.id, name=row.full_name, teams=sorted(teams.get(row.id, [])), joined_at=row.created_at)
-            for row in rows
-        ],
-        invites=[InviteOut(id=i.id, email=i.email, created_at=i.created_at) for i in invites],
+        my_role=my_role,
+        members=members,
+        invites=[InviteOut(id=i.id, email=i.email, role=i.role, created_at=i.created_at) for i in invites],
         invite_code=league.invite_code,
     )
 
@@ -114,44 +160,112 @@ def _require_private(league: League) -> None:
         raise Conflict("Invitations are for private leagues; anyone can already open this one", code="league_public")
 
 
-async def invite(session: AsyncSession, league_id: uuid.UUID, user: User, email: str) -> InviteOut:
-    """Invite by email. The answer never says whether an account uses that address."""
+async def invite(session: AsyncSession, league_id: uuid.UUID, user: User, data: InviteCreate) -> InviteOut:
+    """Invite someone to join a private league, or to become a coordinator or main coordinator.
+
+    By email the answer never says whether an account uses that address. By member id (to make an
+    existing member a coordinator) the member must belong to the league.
+    """
     league = await get_organized_league(session, league_id, user)
-    _require_private(league)
+    my_role = await role_of(session, league.id, user)
+    if data.role is LeagueRole.MEMBER:
+        _require_private(league)
+    elif my_role is not LeagueRole.MAIN:
+        raise Forbidden("Only a main coordinator can invite coordinators", code="main_coordinator_only")
+
+    invitee: User | None
+    if data.user_id is not None:
+        invitee = await session.get(User, data.user_id)
+        if invitee is None or not invitee.is_active or not await is_member(session, league.id, invitee):
+            raise NotFound("Member not found")
+        email = invitee.email
+    else:
+        assert data.email is not None
+        email = data.email
+        invitee = await session.scalar(select(User).where(User.email == email, User.is_active.is_(True)))
     if email == user.email:
-        raise Conflict("You organize this league already", code="invite_self")
-    invitee = await session.scalar(select(User).where(User.email == email, User.is_active.is_(True)))
-    if invitee is not None and await is_member(session, league.id, invitee):
-        raise Conflict("This person is already a member", code="already_member")
+        raise Conflict("You are already in this league", code="invite_self")
+    if invitee is not None:
+        current = await role_of(session, league.id, invitee)
+        if current is not None and current.rank >= data.role.rank:
+            raise Conflict("This person already has this role", code="already_member")
+
     existing = await session.scalar(
-        select(LeagueInvite).where(LeagueInvite.league_id == league.id, LeagueInvite.email == email)
+        select(LeagueInvite).where(LeagueInvite.league_id == league.id, LeagueInvite.email == email).with_for_update()
     )
     if existing is not None:
-        return InviteOut(id=existing.id, email=existing.email, created_at=existing.created_at)
+        if data.role.rank > existing.role.rank:
+            existing.role = data.role
+            await session.flush()
+            if invitee is not None and invitee.email_verified:
+                await events.league_invited(session, league, existing, invitee.id, user)
+        return InviteOut(id=existing.id, email=existing.email, role=existing.role, created_at=existing.created_at)
     open_invites = await session.scalar(select(func.count()).where(LeagueInvite.league_id == league.id)) or 0
     if open_invites >= MAX_OPEN_INVITES:
         raise Conflict(f"Up to {MAX_OPEN_INVITES} invitations can wait for an answer", code="invite_limit")
-    item = LeagueInvite(league_id=league.id, email=email, invited_by_id=user.id)
+    item = LeagueInvite(league_id=league.id, email=email, role=data.role, invited_by_id=user.id)
     session.add(item)
     await session.flush()
     await session.refresh(item)
     if invitee is not None and invitee.email_verified:
         await events.league_invited(session, league, item, invitee.id, user)
-    return InviteOut(id=item.id, email=item.email, created_at=item.created_at)
+    return InviteOut(id=item.id, email=item.email, role=item.role, created_at=item.created_at)
 
 
 async def cancel_invite(session: AsyncSession, invite_id: uuid.UUID, user: User) -> None:
+    """Coordinators take back member invitations; coordinator invitations are a main coordinator's."""
     item = await session.get(LeagueInvite, invite_id)
-    league = await session.get(League, item.league_id) if item is not None else None
-    if item is None or league is None or not is_organizer(league, user):
+    if item is None:
         raise NotFound("Invitation not found")
+    try:
+        await get_organized_league(session, item.league_id, user, main=item.role.runs_league)
+    except NotFound:
+        raise NotFound("Invitation not found") from None
     await session.delete(item)
     await events.league_invite_withdrawn(session, item.id)
     await session.flush()
 
 
+async def change_role(
+    session: AsyncSession, league_id: uuid.UUID, member_id: uuid.UUID, user: User, role: LeagueRole
+) -> None:
+    """Lower a role: step down yourself, or (main coordinators) take a coordinator's role away."""
+    league = await get_league(session, league_id, for_update=True)
+    my_role = await role_of(session, league.id, user)
+    if my_role is None:
+        raise NotFound("League not found")
+    target = await _membership(session, league.id, member_id)
+    if target is None:
+        raise NotFound("Member not found")
+    if role.rank >= target.role.rank:
+        raise Conflict("To give someone more rights, send them an invitation", code="not_a_step_down")
+    if member_id != user.id:
+        if my_role is not LeagueRole.MAIN:
+            raise Forbidden("Only a main coordinator can change roles", code="main_coordinator_only")
+        if target.role is LeagueRole.MAIN:
+            raise Forbidden("Main coordinators can only step down themselves", code="cannot_change_main")
+    elif target.role is LeagueRole.MAIN and await _main_count(session, league.id) <= 1:
+        raise Conflict("Make someone else main coordinator first", code="last_main_coordinator")
+    target.role = role
+    target.role_since = utcnow()
+    await session.flush()
+
+
 async def remove_member(session: AsyncSession, league_id: uuid.UUID, member_id: uuid.UUID, user: User) -> None:
+    """Take someone out of the league. Coordinators remove members; main coordinators also coordinators.
+    Nobody removes a main coordinator; they step down themselves."""
+    if member_id == user.id:
+        await leave(session, league_id, user)
+        return
     league = await get_organized_league(session, league_id, user)
+    my_role = await role_of(session, league.id, user)
+    target = await _membership(session, league.id, member_id)
+    if target is None:
+        raise NotFound("Member not found")
+    if target.role is LeagueRole.MAIN:
+        raise Forbidden("Main coordinators can only step down themselves", code="cannot_change_main")
+    if target.role is LeagueRole.COORDINATOR and my_role is not LeagueRole.MAIN:
+        raise Forbidden("Only a main coordinator can remove a coordinator", code="main_coordinator_only")
     await _drop_member(session, league, member_id)
     await session.flush()
 
@@ -179,11 +293,6 @@ async def disable_code(session: AsyncSession, league_id: uuid.UUID, user: User) 
 # ---------------------------------------------------------------- the invited person
 
 
-async def _organizer_name(session: AsyncSession, league: League) -> str:
-    organizer = await session.get(User, league.organizer_id)
-    return organizer.full_name if organizer else ""
-
-
 async def _team_count(session: AsyncSession, league_id: uuid.UUID) -> int:
     return await session.scalar(select(func.count()).where(Team.league_id == league_id)) or 0
 
@@ -194,9 +303,8 @@ async def my_invitations(session: AsyncSession, user: User) -> list[LeagueInvita
         return []
     rows = (
         await session.execute(
-            select(LeagueInvite, League, User.full_name)
+            select(LeagueInvite, League)
             .join(League, League.id == LeagueInvite.league_id)
-            .join(User, User.id == League.organizer_id)
             .where(LeagueInvite.email == user.email)
             .order_by(LeagueInvite.created_at.desc())
             .limit(50)
@@ -218,8 +326,9 @@ async def my_invitations(session: AsyncSession, user: User) -> list[LeagueInvita
             league_name=row.League.name,
             season=row.League.season,
             sport=row.League.sport,
-            organizer_name=row.full_name,
+            organizer_name=await main_coordinator_names(session, row.League.id),
             team_count=counts.get(row.League.id, 0),
+            role=row.LeagueInvite.role,
             created_at=row.LeagueInvite.created_at,
         )
         for row in rows
@@ -236,7 +345,7 @@ async def _my_invite(session: AsyncSession, invite_id: uuid.UUID, user: User) ->
 async def accept_invitation(session: AsyncSession, invite_id: uuid.UUID, user: User) -> uuid.UUID:
     item = await _my_invite(session, invite_id, user)
     league = await get_league(session, item.league_id, for_update=True)
-    await add_member(session, league, user.id)
+    await add_member(session, league, user.id, item.role)
     await session.delete(item)
     await follow_quietly(session, user.id, league_id=league.id)
     await session.flush()
@@ -255,7 +364,7 @@ async def _league_by_code(session: AsyncSession, code: str) -> League:
     if len(normalized) == _CODE_LENGTH:
         league = await session.scalar(select(League).where(League.invite_code == normalized))
     if league is None or league.is_public:
-        raise NotFound("This code doesn't open any league", code="invalid_code")
+        raise NotFound("This code doesn't open any league", code="invalid_invite_code")
     return league
 
 
@@ -266,9 +375,9 @@ async def preview_code(session: AsyncSession, code: str, user: User) -> LeaguePr
         league_name=league.name,
         season=league.season,
         sport=league.sport,
-        organizer_name=await _organizer_name(session, league),
+        organizer_name=await main_coordinator_names(session, league.id),
         team_count=await _team_count(session, league.id),
-        already_member=is_organizer(league, user) or await is_member(session, league.id, user),
+        already_member=await is_member(session, league.id, user),
     )
 
 
@@ -276,9 +385,13 @@ async def join_by_code(session: AsyncSession, code: str, user: User) -> uuid.UUI
     league = await _league_by_code(session, code)
     league = await get_league(session, league.id, for_update=True)
     await add_member(session, league, user.id)
-    # An invitation to the same league is answered by joining.
+    # A member invitation to the same league is answered by joining; a coordinator one stays open.
     await session.execute(
-        delete(LeagueInvite).where(LeagueInvite.league_id == league.id, LeagueInvite.email == user.email)
+        delete(LeagueInvite).where(
+            LeagueInvite.league_id == league.id,
+            LeagueInvite.email == user.email,
+            LeagueInvite.role == LeagueRole.MEMBER,
+        )
     )
     await follow_quietly(session, user.id, league_id=league.id)
     await session.flush()
@@ -287,7 +400,78 @@ async def join_by_code(session: AsyncSession, code: str, user: User) -> uuid.UUI
 
 async def leave(session: AsyncSession, league_id: uuid.UUID, user: User) -> None:
     league = await get_league(session, league_id, for_update=True)
-    if not await is_member(session, league.id, user):
+    membership = await _membership(session, league.id, user.id)
+    if membership is None:
         raise NotFound("League not found")
+    if membership.role is LeagueRole.MAIN and await _main_count(session, league.id) <= 1:
+        raise Conflict("Make someone else main coordinator first", code="last_main_coordinator")
     await _drop_member(session, league, user.id)
     await session.flush()
+
+
+# ---------------------------------------------------------------- accounts going away
+
+
+async def leagues_needing_successor(session: AsyncSession, user: User) -> list[League]:
+    """Leagues where this person is the only main coordinator: they can't go until someone takes over."""
+    mine = select(LeagueMember.league_id).where(LeagueMember.user_id == user.id, LeagueMember.role == LeagueRole.MAIN)
+    others = select(LeagueMember.league_id).where(LeagueMember.role == LeagueRole.MAIN, LeagueMember.user_id != user.id)
+    return list(
+        (
+            await session.scalars(
+                select(League).where(League.id.in_(mine), League.id.not_in(others)).order_by(League.name)
+            )
+        ).all()
+    )
+
+
+async def release_user(session: AsyncSession, user: User) -> None:
+    """Take an account that is going away out of every league.
+
+    Other main coordinators hear that a main coordinator left. If a league is left with no main
+    coordinator at all (an account removed without the usual checks, such as by an administrator),
+    its longest-serving coordinator is offered the role as an invitation.
+    """
+    memberships = (await session.scalars(select(LeagueMember).where(LeagueMember.user_id == user.id))).all()
+    for membership in memberships:
+        league = await get_league(session, membership.league_id, for_update=True)
+        was_main = membership.role is LeagueRole.MAIN
+        await _drop_member(session, league, user.id)
+        await session.flush()
+        if was_main:
+            await events.coordinator_left(session, league, user)
+            await _ensure_main(session, league)
+    await session.execute(delete(LeagueInvite).where(LeagueInvite.email == user.email))
+    await session.execute(
+        delete(JoinRequest).where(JoinRequest.user_id == user.id, JoinRequest.status == JoinRequestStatus.PENDING)
+    )
+    await session.flush()
+
+
+async def _ensure_main(session: AsyncSession, league: League) -> None:
+    if await _main_count(session, league.id) > 0:
+        return
+    successor = await session.scalar(
+        select(User)
+        .join(LeagueMember, LeagueMember.user_id == User.id)
+        .where(
+            LeagueMember.league_id == league.id,
+            LeagueMember.role == LeagueRole.COORDINATOR,
+            User.is_active.is_(True),
+        )
+        .order_by(LeagueMember.role_since, LeagueMember.created_at)
+        .limit(1)
+    )
+    if successor is None:
+        return  # nobody to ask: the league stays as it is, readable by its members
+    offer = await session.scalar(
+        select(LeagueInvite).where(LeagueInvite.league_id == league.id, LeagueInvite.email == successor.email)
+    )
+    if offer is None:
+        offer = LeagueInvite(league_id=league.id, email=successor.email, role=LeagueRole.MAIN)
+        session.add(offer)
+    else:
+        offer.role = LeagueRole.MAIN
+    await session.flush()
+    await session.refresh(offer)
+    await events.league_invited(session, league, offer, successor.id, None)

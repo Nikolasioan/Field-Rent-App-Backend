@@ -66,8 +66,8 @@ async def create(session: AsyncSession, league_id: uuid.UUID, user: User, data: 
     league = await get_visible_league(session, league_id, user, for_update=True)
     if not (league.is_public and league.accepts_requests):
         raise Conflict("This league doesn't take join requests", code="requests_closed")
-    if is_organizer(league, user):
-        raise Conflict("You organize this league; add your team directly", code="organizer")
+    if await is_organizer(session, league.id, user):
+        raise Conflict("You run this league; add your team directly", code="organizer")
     if (reason := await _closed_reason(session, league)) is not None:
         raise _closed_error(reason)
     has_team = await session.scalar(select(Team.id).where(Team.league_id == league.id, Team.manager_id == user.id))
@@ -151,7 +151,7 @@ async def _organized_request(session: AsyncSession, request_id: uuid.UUID, user:
     if item is None:
         raise NotFound("Request not found")
     league = await get_league(session, item.league_id, for_update=True)
-    if not is_organizer(league, user):
+    if not await is_organizer(session, league.id, user):
         raise NotFound("Request not found")
     await session.refresh(item, with_for_update=True)
     if item.status is not JoinRequestStatus.PENDING:

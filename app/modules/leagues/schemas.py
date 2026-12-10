@@ -5,11 +5,18 @@ from datetime import date, datetime, time
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import EmailStr, Field, StringConstraints, field_validator
+from pydantic import EmailStr, Field, StringConstraints, field_validator, model_validator
 
 from app.core.schemas import LongText, Name, Phone, RequestModel, ResponseModel, ShortText
 from app.modules.fields.models import Sport
-from app.modules.leagues.models import EventType, JoinRequestStatus, LeagueFormat, MatchStage, MatchStatus
+from app.modules.leagues.models import (
+    EventType,
+    JoinRequestStatus,
+    LeagueFormat,
+    LeagueRole,
+    MatchStage,
+    MatchStatus,
+)
 
 ShortName = Annotated[str, StringConstraints(min_length=1, max_length=4, pattern=r"^[A-Za-z0-9Α-Ωα-ω]+$")]
 HexColor = Annotated[str, StringConstraints(pattern=r"^#[0-9A-Fa-f]{6}$")]
@@ -89,7 +96,8 @@ class LeagueSummaryOut(ResponseModel):
     status: LeagueStatus
     is_public: bool
     is_organizer: bool
-    is_member: bool = False  # joined by invite or with a team; shows under My leagues
+    is_member: bool = False  # belongs to the league with any role; shows under My leagues
+    my_role: LeagueRole | None = None  # main, coordinator or member
     team_count: int
     company: CompanyBrief | None
     created_at: datetime
@@ -439,28 +447,48 @@ class JoinRequestOut(JoinRequestBrief):
 
 
 class InviteCreate(RequestModel):
-    email: EmailStr
+    """Invite by email, or (to make them a coordinator) a member of the league by their id."""
+
+    email: EmailStr | None = None
+    user_id: uuid.UUID | None = None
+    role: LeagueRole = LeagueRole.MEMBER
+
+    @model_validator(mode="after")
+    def _one_target(self) -> "InviteCreate":
+        if (self.email is None) == (self.user_id is None):
+            raise ValueError("Give an email or a member, not both")
+        return self
 
     @field_validator("email")
     @classmethod
-    def _lower(cls, value: str) -> str:
-        return value.lower()
+    def _lower(cls, value: str | None) -> str | None:
+        return value.lower() if value else value
 
 
 class InviteOut(ResponseModel):
     id: uuid.UUID
     email: str
+    role: LeagueRole
     created_at: datetime
 
 
 class MemberOut(ResponseModel):
     user_id: uuid.UUID
     name: str
+    role: LeagueRole
     teams: list[str]  # teams they manage in this league
     joined_at: datetime
 
 
+class RoleChange(RequestModel):
+    """Lowering a role (stepping down, or a main coordinator taking a coordinator's role away).
+    Raising a role is an invitation the person accepts."""
+
+    role: LeagueRole
+
+
 class MembersOut(ResponseModel):
+    my_role: LeagueRole
     members: list[MemberOut]
     invites: list[InviteOut]  # sent, not answered yet
     invite_code: str | None
@@ -480,6 +508,7 @@ class LeagueInvitationOut(ResponseModel):
     sport: Sport
     organizer_name: str
     team_count: int
+    role: LeagueRole  # what accepting makes them
     created_at: datetime
 
 

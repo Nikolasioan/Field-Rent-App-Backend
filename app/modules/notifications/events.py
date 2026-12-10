@@ -288,15 +288,42 @@ async def result_cleared(session: AsyncSession, league: "League", match: "Match"
 
 
 async def league_invited(
-    session: AsyncSession, league: "League", invite: "LeagueInvite", invitee_id: uuid.UUID, actor: "User"
+    session: AsyncSession, league: "League", invite: "LeagueInvite", invitee_id: uuid.UUID, actor: "User | None"
 ) -> None:
+    """``actor`` is None when the app itself asks (a league left without a main coordinator)."""
     await notify(
         session,
         invitee_id,
         T.LEAGUE_INVITE,
-        {"invite_id": str(invite.id), "league_id": str(league.id), "league": league.name, "by": actor.full_name},
+        {
+            "invite_id": str(invite.id),
+            "league_id": str(league.id),
+            "league": league.name,
+            "by": actor.full_name if actor else None,
+            "role": invite.role.value,
+        },
         ref=f"invite:{invite.id}",
-        dedup_key=f"invite:{invite.id}",
+        # A raised role is news again.
+        dedup_key=f"invite:{invite.id}:{invite.role.value}",
+    )
+
+
+async def league_runners(session: AsyncSession, league_id: uuid.UUID, *, main_only: bool = False) -> set[uuid.UUID]:
+    """The main coordinators and (unless ``main_only``) coordinators of a league."""
+    from app.modules.leagues.models import LeagueMember, LeagueRole
+
+    roles = [LeagueRole.MAIN] if main_only else [LeagueRole.MAIN, LeagueRole.COORDINATOR]
+    query = select(LeagueMember.user_id).where(LeagueMember.league_id == league_id, LeagueMember.role.in_(roles))
+    return set((await session.scalars(query)).all())
+
+
+async def coordinator_left(session: AsyncSession, league: "League", leaver: "User") -> None:
+    """A main coordinator's account went away: the other main coordinators should know."""
+    await notify(
+        session,
+        await league_runners(session, league.id, main_only=True) - {leaver.id},
+        T.LEAGUE_COORDINATOR_LEFT,
+        {"league_id": str(league.id), "league": league.name, "name": leaver.full_name},
     )
 
 
@@ -307,7 +334,7 @@ async def league_invite_withdrawn(session: AsyncSession, invite_id: uuid.UUID) -
 async def join_requested(session: AsyncSession, league: "League", request: "JoinRequest", actor: "User") -> None:
     await notify(
         session,
-        league.organizer_id,
+        await league_runners(session, league.id) - {actor.id},
         T.LEAGUE_JOIN_REQUEST,
         {
             "league_id": str(league.id),

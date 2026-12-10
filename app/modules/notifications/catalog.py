@@ -56,6 +56,7 @@ class NotificationType(StrEnum):
     LEAGUE_INVITE = "league_invite"  # invited to a private league
     LEAGUE_JOIN_REQUEST = "league_join_request"  # organizers: a team asks to join
     LEAGUE_JOIN_ANSWERED = "league_join_answered"  # your team's request was approved or declined
+    LEAGUE_COORDINATOR_LEFT = "league_coordinator_left"  # main coordinators: another one's account was deleted
     NEW_SIGN_IN = "new_sign_in"
     SECURITY = "security"
 
@@ -94,6 +95,7 @@ SPECS: dict[NotificationType, Spec] = {
     # A league opening for requests can bring several at once: the first is sent, the rest collected.
     NotificationType.LEAGUE_JOIN_REQUEST: Spec(Category.LEAGUES, Urgency.HIGH, throttle_seconds=10 * 60),
     NotificationType.LEAGUE_JOIN_ANSWERED: Spec(Category.LEAGUES, Urgency.HIGH),
+    NotificationType.LEAGUE_COORDINATOR_LEFT: Spec(Category.LEAGUES, Urgency.LOW),
     NotificationType.NEW_SIGN_IN: Spec(Category.ACCOUNT, Urgency.CRITICAL),
     NotificationType.SECURITY: Spec(Category.ACCOUNT, Urgency.CRITICAL),
 }

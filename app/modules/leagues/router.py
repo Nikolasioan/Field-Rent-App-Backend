@@ -37,6 +37,7 @@ from app.modules.leagues.schemas import (
     PlayerOut,
     PlayerUpdate,
     ResultIn,
+    RoleChange,
     ScheduleIn,
     StandingsOut,
     TeamCreate,
@@ -279,7 +280,15 @@ async def list_members(league_id: uuid.UUID, user: CurrentUser, session: Session
 
 @leagues_router.post("/{league_id}/invites", response_model=InviteOut, status_code=201, dependencies=_invite)
 async def invite(league_id: uuid.UUID, data: InviteCreate, user: VerifiedUser, session: SessionDep) -> InviteOut:
-    return await membership.invite(session, league_id, user, data.email)
+    return await membership.invite(session, league_id, user, data)
+
+
+@leagues_router.patch("/{league_id}/members/{member_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=_write)
+async def change_role(
+    league_id: uuid.UUID, member_id: uuid.UUID, data: RoleChange, user: CurrentUser, session: SessionDep
+) -> None:
+    """Step down, or take a coordinator's role away. Raising a role is an invitation."""
+    await membership.change_role(session, league_id, member_id, user, data.role)
 
 
 @leagues_router.delete("/{league_id}/members/{member_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=_write)

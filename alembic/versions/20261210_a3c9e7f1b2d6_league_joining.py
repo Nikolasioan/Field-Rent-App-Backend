@@ -1,5 +1,7 @@
-"""Joining leagues: members, email invitations and invite codes for private leagues, join requests
-with a team for public leagues, and the member who manages a team.
+"""Joining and running leagues together: members with roles (main coordinator, coordinator, member),
+invitations by email and invite codes, join requests with a team for public leagues, and the member
+who manages a team. Every league's creator becomes its main coordinator, and a league no longer
+disappears when its creator's account does.
 
 Revision ID: a3c9e7f1b2d6
 Revises: f1a7c3e9b2d4
@@ -13,6 +15,8 @@ from sqlalchemy.dialects import postgresql
 
 from alembic import op
 
+league_role = postgresql.ENUM("main", "coordinator", "member", name="league_role", create_type=False)
+
 # revision identifiers, used by Alembic.
 revision: str = "a3c9e7f1b2d6"
 down_revision: str | Sequence[str] | None = "f1a7c3e9b2d4"
@@ -21,10 +25,12 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    league_role.create(op.get_bind(), checkfirst=True)
     op.create_table(
         "league_invites",
         sa.Column("league_id", sa.UUID(), nullable=False),
         sa.Column("email", sa.String(length=254), nullable=False),
+        sa.Column("role", league_role, server_default="member", nullable=False),
         sa.Column("invited_by_id", sa.UUID(), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
         sa.Column("id", sa.UUID(), nullable=False),
@@ -42,7 +48,9 @@ def upgrade() -> None:
         "league_members",
         sa.Column("league_id", sa.UUID(), nullable=False),
         sa.Column("user_id", sa.UUID(), nullable=False),
+        sa.Column("role", league_role, server_default="member", nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
+        sa.Column("role_since", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
         sa.ForeignKeyConstraint(
             ["league_id"], ["leagues.id"], name=op.f("fk_league_members_league_id_leagues"), ondelete="CASCADE"
         ),
@@ -50,6 +58,11 @@ def upgrade() -> None:
             ["user_id"], ["users.id"], name=op.f("fk_league_members_user_id_users"), ondelete="CASCADE"
         ),
         sa.PrimaryKeyConstraint("league_id", "user_id", name=op.f("pk_league_members")),
+    )
+    # Whoever created a league so far organizes it: they become its main coordinator.
+    op.execute(
+        "INSERT INTO league_members (league_id, user_id, role, created_at, role_since) "
+        "SELECT id, organizer_id, 'main', created_at, created_at FROM leagues WHERE organizer_id IS NOT NULL"
     )
     op.create_index(op.f("ix_league_members_user_id"), "league_members", ["user_id"], unique=False)
     op.create_table(
@@ -100,11 +113,26 @@ def upgrade() -> None:
     )
     op.add_column("leagues", sa.Column("accepts_requests", sa.Boolean(), server_default="false", nullable=False))
     op.add_column("leagues", sa.Column("invite_code", sa.String(length=8), nullable=True))
+    op.alter_column("leagues", "organizer_id", existing_type=sa.UUID(), nullable=True)
     op.create_unique_constraint(op.f("uq_leagues_invite_code"), "leagues", ["invite_code"])
+    op.drop_constraint(op.f("fk_leagues_organizer_id_users"), "leagues", type_="foreignkey")
+    op.create_foreign_key(
+        op.f("fk_leagues_organizer_id_users"), "leagues", "users", ["organizer_id"], ["id"], ondelete="SET NULL"
+    )
 
 
 def downgrade() -> None:
+    op.drop_constraint(op.f("fk_leagues_organizer_id_users"), "leagues", type_="foreignkey")
+    op.create_foreign_key(
+        op.f("fk_leagues_organizer_id_users"), "leagues", "users", ["organizer_id"], ["id"], ondelete="CASCADE"
+    )
     op.drop_constraint(op.f("uq_leagues_invite_code"), "leagues", type_="unique")
+    op.execute(
+        "UPDATE leagues SET organizer_id = (SELECT m.user_id FROM league_members m WHERE m.league_id = leagues.id "
+        "AND m.role = 'main' ORDER BY m.role_since LIMIT 1) WHERE organizer_id IS NULL"
+    )
+    op.execute("DELETE FROM leagues WHERE organizer_id IS NULL")  # nobody left to own it
+    op.alter_column("leagues", "organizer_id", existing_type=sa.UUID(), nullable=False)
     op.drop_column("leagues", "invite_code")
     op.drop_column("leagues", "accepts_requests")
     op.drop_constraint(op.f("fk_league_teams_manager_id_users"), "league_teams", type_="foreignkey")
@@ -122,3 +150,4 @@ def downgrade() -> None:
     op.drop_index(op.f("ix_league_invites_email"), table_name="league_invites")
     op.drop_table("league_invites")
     sa.Enum(name="join_request_status").drop(op.get_bind(), checkfirst=True)
+    league_role.drop(op.get_bind(), checkfirst=True)

@@ -18,10 +18,10 @@ from app.modules.leagues.access import (
     get_roster_player,
     get_roster_team,
     get_visible_league,
-    is_member,
     is_organizer,
     load_context,
     manages,
+    role_of,
 )
 from app.modules.leagues.follows import follows_league, follows_team
 from app.modules.leagues.models import (
@@ -31,6 +31,7 @@ from app.modules.leagues.models import (
     LeagueFollow,
     LeagueFormat,
     LeagueMember,
+    LeagueRole,
     Match,
     MatchEvent,
     MatchStage,
@@ -68,7 +69,7 @@ from app.modules.leagues.schemas import (
 )
 from app.modules.leagues.standings import build_table, team_form
 from app.modules.leagues.statistics import leaders, player_totals, suspensions
-from app.modules.users.models import User
+from app.modules.users.models import User, UserRole
 
 MAX_LEAGUES_PER_ORGANIZER = 30
 MAX_TEAMS = 32
@@ -110,7 +111,7 @@ def _company_brief(company: Company | None) -> CompanyBrief | None:
     return CompanyBrief(id=company.id, name=company.name, city=company.city) if company else None
 
 
-def _summary(row: Any, user: User | None, *, member: bool = False) -> LeagueSummaryOut:
+def _summary(row: Any, role: LeagueRole | None) -> LeagueSummaryOut:
     league: League = row.League
     return LeagueSummaryOut(
         id=league.id,
@@ -120,8 +121,9 @@ def _summary(row: Any, user: User | None, *, member: bool = False) -> LeagueSumm
         format=league.format,
         status=league_status(league.format, row.matches, row.done, row.knockout),
         is_public=league.is_public,
-        is_organizer=is_organizer(league, user),
-        is_member=member,
+        is_organizer=role is not None and role.runs_league,
+        is_member=role is not None,
+        my_role=role,
         team_count=row.teams,
         company=_company_brief(row.Company),
         created_at=league.created_at,
@@ -143,7 +145,7 @@ async def list_leagues(
         if user is None:
             return Page(items=[], total=0, page=page.page, page_size=page.page_size)
         # Leagues they organize and leagues they joined (invited, or their team was accepted).
-        conditions.append(or_(League.organizer_id == user.id, League.id.in_(_member_leagues(user))))
+        conditions.append(League.id.in_(_member_leagues(user)))
     else:
         conditions.append(League.is_public.is_(True))
     if sport is not None:
@@ -164,11 +166,21 @@ async def list_leagues(
             .limit(page.page_size)
         )
     ).all()
-    joined: set[uuid.UUID] = set()
+    roles: dict[uuid.UUID, LeagueRole] = {}
     if user is not None and rows:
         ids = [r.League.id for r in rows]
-        joined = set((await session.scalars(_member_leagues(user).where(LeagueMember.league_id.in_(ids)))).all())
-    items = [_summary(r, user, member=r.League.id in joined) for r in rows]
+        roles = dict(
+            (
+                await session.execute(
+                    select(LeagueMember.league_id, LeagueMember.role).where(
+                        LeagueMember.user_id == user.id, LeagueMember.league_id.in_(ids)
+                    )
+                )
+            ).all()
+        )
+        if user.role is UserRole.ADMIN:
+            roles = dict.fromkeys(ids, LeagueRole.MAIN)
+    items = [_summary(r, roles.get(r.League.id)) for r in rows]
     return Page(items=items, total=total, page=page.page, page_size=page.page_size)
 
 
@@ -215,7 +227,22 @@ async def create_league(session: AsyncSession, user: User, data: LeagueCreate) -
     )
     session.add(league)
     await session.flush()
+    session.add(LeagueMember(league_id=league.id, user_id=user.id, role=LeagueRole.MAIN))
+    await session.flush()
     return await league_detail(session, league.id, user)
+
+
+async def main_coordinator_names(session: AsyncSession, league_id: uuid.UUID) -> str:
+    """ "Organized by": the main coordinators, longest-serving first."""
+    names = (
+        await session.scalars(
+            select(User.full_name)
+            .join(LeagueMember, LeagueMember.user_id == User.id)
+            .where(LeagueMember.league_id == league_id, LeagueMember.role == LeagueRole.MAIN)
+            .order_by(LeagueMember.role_since, LeagueMember.created_at)
+        )
+    ).all()
+    return ", ".join(names)
 
 
 async def league_detail(session: AsyncSession, league_id: uuid.UUID, user: User | None) -> LeagueOut:
@@ -223,20 +250,19 @@ async def league_detail(session: AsyncSession, league_id: uuid.UUID, user: User 
     if row is None:
         raise NotFound("League not found")
     league: League = row.League
-    member = await is_member(session, league.id, user)
-    organizer_view = is_organizer(league, user)
-    if not (league.is_public or organizer_view or member):
+    role = await role_of(session, league.id, user)
+    organizer_view = role is not None and role.runs_league
+    if not (league.is_public or role is not None):
         raise NotFound("League not found")
-    summary = _summary(row, user, member=member)
+    summary = _summary(row, role)
     ctx = await load_context(session, league)
-    organizer = await session.get(User, league.organizer_id)
     group_matches = [m for m in ctx.matches if m.stage is MatchStage.GROUP]
     knockout_started = row.knockout > 0
     return LeagueOut(
         **summary.model_dump(),
         description=league.description,
         timezone=league.timezone,
-        organizer_name=organizer.full_name if organizer else "",
+        organizer_name=await main_coordinator_names(session, league.id),
         settings=ctx.settings.model_dump(),
         teams=[team_out(t, organizer=organizer_view, viewer=user) for t in ctx.teams],
         has_schedule=row.matches > 0,
@@ -311,7 +337,7 @@ def join_closed_reason(league: League, teams: int, has_matches: bool) -> str | N
 
 
 async def update_league(session: AsyncSession, league_id: uuid.UUID, user: User, data: LeagueUpdate) -> LeagueOut:
-    league = await get_organized_league(session, league_id, user)
+    league = await get_organized_league(session, league_id, user, main=True)
     changes = data.model_dump(exclude_unset=True)
     if "name" in changes and changes["name"] is None:
         raise ValidationFailed("Name cannot be empty", details=[{"field": "name", "message": "Required"}])
@@ -337,14 +363,12 @@ async def _drop_outside_followers(session: AsyncSession, league: League) -> None
     await session.execute(
         delete(LeagueFollow).where(
             LeagueFollow.league_id == league.id,
-            LeagueFollow.user_id != league.organizer_id,
             LeagueFollow.user_id.not_in(allowed),
         )
     )
     await session.execute(
         delete(TeamFollow).where(
             TeamFollow.team_id.in_(select(Team.id).where(Team.league_id == league.id)),
-            TeamFollow.user_id != league.organizer_id,
             TeamFollow.user_id.not_in(allowed),
         )
     )
@@ -374,7 +398,7 @@ async def _has_results(session: AsyncSession, league_id: uuid.UUID) -> bool:
 
 
 async def delete_league(session: AsyncSession, league_id: uuid.UUID, user: User) -> None:
-    league = await get_organized_league(session, league_id, user)
+    league = await get_organized_league(session, league_id, user, main=True)
     await session.delete(league)
     await session.flush()
 
@@ -613,7 +637,7 @@ async def team_detail(session: AsyncSession, team_id: uuid.UUID, user: User | No
         raise NotFound("Team not found") from None
     ctx = await load_context(session, league)
     team = ctx.team_map[team_id]
-    organizer = is_organizer(league, user)
+    organizer = await is_organizer(session, league.id, user)
     totals = player_totals(ctx.rules, ctx.matches)
     banned = _suspensions(ctx)
     matches = [m for m in ctx.matches if team.id in (m.home_team_id, m.away_team_id)]

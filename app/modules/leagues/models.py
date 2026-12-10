@@ -56,6 +56,22 @@ class EventType(StrEnum):
     RED_CARD = "red_card"  # straight red; a second yellow is recorded as a second yellow_card
 
 
+class LeagueRole(StrEnum):
+    """Who someone is in a league. Ordered from most to least rights."""
+
+    MAIN = "main"  # everything, including league settings, coordinators and deleting the league
+    COORDINATOR = "coordinator"  # runs the competition: teams, fixtures, results, requests, members
+    MEMBER = "member"  # sees the league (private leagues), manages their own team if they have one
+
+    @property
+    def rank(self) -> int:
+        return {LeagueRole.MAIN: 3, LeagueRole.COORDINATOR: 2, LeagueRole.MEMBER: 1}[self]
+
+    @property
+    def runs_league(self) -> bool:
+        return self in (LeagueRole.MAIN, LeagueRole.COORDINATOR)
+
+
 class JoinRequestStatus(StrEnum):
     PENDING = "pending"
     APPROVED = "approved"
@@ -66,7 +82,10 @@ class League(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "leagues"
     __table_args__ = (Index("ix_leagues_public_sport", "is_public", "sport"),)
 
-    organizer_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"))
+    # Who created the league. Rights come from LeagueMember roles; the league outlives its creator.
+    organizer_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
     # A venue can host the league; matches may then be played on its fields.
     company_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"), index=True
@@ -239,7 +258,8 @@ class TeamFollow(Base):
 
 
 class LeagueMember(Base):
-    """Someone who belongs to a league: they see it under My leagues and, if it is private, may read it."""
+    """Someone who belongs to a league, with their role. They see it under My leagues and, if it is
+    private, may read it. Main coordinators and coordinators run it."""
 
     __tablename__ = "league_members"
 
@@ -249,17 +269,26 @@ class LeagueMember(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
     )
+    role: Mapped[LeagueRole] = mapped_column(
+        pg_enum(LeagueRole, "league_role"), default=LeagueRole.MEMBER, server_default=LeagueRole.MEMBER.value
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # When they got their current role: the longest-serving coordinator is first in line to take over.
+    role_since: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class LeagueInvite(UUIDPrimaryKeyMixin, Base):
-    """An invitation to a private league, addressed to an email. Whoever confirmed that email may accept it."""
+    """An invitation to a league, addressed to an email: to join a private league as a member, or to
+    become a coordinator or main coordinator of any league. Whoever confirmed that email may accept it."""
 
     __tablename__ = "league_invites"
     __table_args__ = (UniqueConstraint("league_id", "email", name="uq_league_invites_league_email"),)
 
     league_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("leagues.id", ondelete="CASCADE"))
     email: Mapped[str] = mapped_column(String(254), index=True)  # always lowercase
+    role: Mapped[LeagueRole] = mapped_column(
+        pg_enum(LeagueRole, "league_role"), default=LeagueRole.MEMBER, server_default=LeagueRole.MEMBER.value
+    )
     invited_by_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )

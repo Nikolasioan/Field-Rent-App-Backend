@@ -250,10 +250,38 @@ def _match_results(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, s
     return f"{d['league']}: {len(items)} new results", lines
 
 
+_ROLE_INVITES: dict[str, dict[Locale, tuple[str, str]]] = {
+    "member": {
+        "en": ("You're invited to {league}", "{by} invited you to the league. Tap to answer."),
+        "el": ("Πρόσκληση στο {league}", "{by} σε προσκαλεί στο πρωτάθλημα. Πάτα για να απαντήσεις."),
+    },
+    "coordinator": {
+        "en": ("Coordinate {league}?", "{by} asks you to help run the league: teams, fixtures and results."),
+        "el": ("Συντονιστής στο {league};", "{by} σου ζητά να βοηθήσεις: ομάδες, πρόγραμμα και αποτελέσματα."),
+    },
+    "main": {
+        "en": ("Become main coordinator of {league}?", "{by} asks you to run the league with full rights."),
+        "el": ("Κύριος συντονιστής στο {league};", "{by} σου ζητά να αναλάβεις το πρωτάθλημα με όλα τα δικαιώματα."),
+    },
+}
+
+
 def _league_invite(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    role = d.get("role") or "member"
+    title, body = _ROLE_INVITES.get(role, _ROLE_INVITES["member"])[lc]
+    if not d.get("by"):  # the league lost its last main coordinator
+        body = (
+            "Το πρωτάθλημα έμεινε χωρίς κύριο συντονιστή. Πάτα για να το αναλάβεις."
+            if lc == "el"
+            else "The league has no main coordinator any more. Tap to take over."
+        )
+    return title.format(league=d["league"]), body.format(by=d.get("by") or "")
+
+
+def _league_coordinator_left(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
     if lc == "el":
-        return f"Πρόσκληση στο {d['league']}", f"{d['by']} σε προσκαλεί στο πρωτάθλημα. Πάτα για να απαντήσεις."
-    return f"You're invited to {d['league']}", f"{d['by']} invited you to the league. Tap to answer."
+        return f"{d['league']}: αποχώρηση κύριου συντονιστή", f"Ο λογαριασμός του/της {d['name']} διαγράφηκε."
+    return f"{d['league']}: a main coordinator left", f"{d['name']} deleted their account."
 
 
 def _league_join_request(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
@@ -325,6 +353,7 @@ _RENDERERS: dict[T, Callable[[dict[str, Any], Locale, datetime], tuple[str, str]
     T.LEAGUE_INVITE: _league_invite,
     T.LEAGUE_JOIN_REQUEST: _league_join_request,
     T.LEAGUE_JOIN_ANSWERED: _league_join_answered,
+    T.LEAGUE_COORDINATOR_LEFT: _league_coordinator_left,
     T.NEW_SIGN_IN: _new_sign_in,
     T.SECURITY: _security,
 }
@@ -355,7 +384,7 @@ def link_for(kind: T, d: dict[str, Any]) -> str:
             if len(items) == 1:
                 return f"sportspot://matches/{items[0]['match_id']}"
             return f"sportspot://leagues/{d['league_id']}"
-        case T.LEAGUE_FIXTURES | T.LEAGUE_JOIN_ANSWERED:
+        case T.LEAGUE_FIXTURES | T.LEAGUE_JOIN_ANSWERED | T.LEAGUE_COORDINATOR_LEFT:
             return f"sportspot://leagues/{d['league_id']}"
         case T.LEAGUE_INVITE:
             return "sportspot://leagues/invitations"

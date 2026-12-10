@@ -129,7 +129,7 @@ async def match_detail(session: AsyncSession, match_id: uuid.UUID, user: User | 
 
     fields = await field_names(session, [match])
     base = match_out(match, teams, fields)
-    organizer = is_organizer(league, user)
+    organizer = await is_organizer(session, league.id, user)
     return MatchDetailOut(
         **base.model_dump(),
         league_name=league.name,
