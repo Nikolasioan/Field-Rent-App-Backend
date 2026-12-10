@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import Conflict, NotFound
+from app.modules.leagues.access import can_view, get_visible_league
 from app.modules.leagues.models import League, LeagueFollow, Team, TeamFollow
 from app.modules.users.models import User
 
@@ -21,8 +22,7 @@ async def _check_room(session: AsyncSession, user: User) -> None:
 
 
 async def follow_league(session: AsyncSession, league_id: uuid.UUID, user: User) -> None:
-    if await session.get(League, league_id) is None:
-        raise NotFound("League not found")
+    await get_visible_league(session, league_id, user)
     await _check_room(session, user)
     await session.execute(insert(LeagueFollow).values(user_id=user.id, league_id=league_id).on_conflict_do_nothing())
 
@@ -34,7 +34,9 @@ async def unfollow_league(session: AsyncSession, league_id: uuid.UUID, user: Use
 
 
 async def follow_team(session: AsyncSession, team_id: uuid.UUID, user: User) -> None:
-    if await session.get(Team, team_id) is None:
+    team = await session.get(Team, team_id)
+    league = await session.get(League, team.league_id) if team is not None else None
+    if league is None or not await can_view(session, league, user):
         raise NotFound("Team not found")
     await _check_room(session, user)
     await session.execute(insert(TeamFollow).values(user_id=user.id, team_id=team_id).on_conflict_do_nothing())
@@ -60,3 +62,32 @@ async def follows_team(session: AsyncSession, team_id: uuid.UUID, user: User | N
         select(TeamFollow.user_id).where(TeamFollow.user_id == user.id, TeamFollow.team_id == team_id)
     )
     return found is not None
+
+
+async def unfollow_everything_in(session: AsyncSession, league_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    """Someone leaving a private league stops hearing about it and its teams."""
+    await session.execute(
+        delete(LeagueFollow).where(LeagueFollow.user_id == user_id, LeagueFollow.league_id == league_id)
+    )
+    await session.execute(
+        delete(TeamFollow).where(
+            TeamFollow.user_id == user_id,
+            TeamFollow.team_id.in_(select(Team.id).where(Team.league_id == league_id)),
+        )
+    )
+
+
+async def follow_quietly(
+    session: AsyncSession, user_id: uuid.UUID, *, league_id: uuid.UUID | None = None, team_id: uuid.UUID | None = None
+) -> None:
+    """Follow on someone's behalf when they join, unless they already reached the follow limit."""
+    leagues = await session.scalar(select(func.count()).where(LeagueFollow.user_id == user_id)) or 0
+    teams = await session.scalar(select(func.count()).where(TeamFollow.user_id == user_id)) or 0
+    if leagues + teams >= MAX_FOLLOWS:
+        return
+    if league_id is not None:
+        await session.execute(
+            insert(LeagueFollow).values(user_id=user_id, league_id=league_id).on_conflict_do_nothing()
+        )
+    if team_id is not None:
+        await session.execute(insert(TeamFollow).values(user_id=user_id, team_id=team_id).on_conflict_do_nothing())

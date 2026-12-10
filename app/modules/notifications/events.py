@@ -11,19 +11,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.time import utcnow
 from app.modules.notifications.catalog import NotificationType as T
-from app.modules.notifications.service import cancel_pending, notify, withdraw_batch_item
+from app.modules.notifications.service import announced, cancel_pending, notify, withdraw_batch_item
 
 if TYPE_CHECKING:
     from app.modules.bookings.models import Booking
     from app.modules.companies.models import Company
-    from app.modules.leagues.models import League, Match, Team
+    from app.modules.leagues.models import JoinRequest, League, LeagueInvite, Match, Team
     from app.modules.reviews.models import Review
     from app.modules.users.models import User
 
 _EXCERPT = 140
 
 
-def _excerpt(text: str | None) -> str | None:
+def excerpt(text: str | None) -> str | None:
     if not text:
         return None
     text = " ".join(text.split())
@@ -55,6 +55,17 @@ def booking_data(booking: "Booking") -> dict[str, Any]:
     }
 
 
+def _venue_batch(booking: "Booking", kind: str) -> tuple[str, dict[str, Any]]:
+    """Venue-side booking news is collected per venue: one item per booking."""
+    data = booking_data(booking)
+    return f"{kind}:{booking.company_id}", {
+        "company_id": data["company_id"],
+        "venue": data["venue"],
+        "tz": data["tz"],
+        "items": [data],
+    }
+
+
 async def booking_confirmed(session: AsyncSession, booking: "Booking") -> None:
     data = booking_data(booking)
     ref = booking_ref(booking.id)
@@ -70,13 +81,15 @@ async def booking_confirmed(session: AsyncSession, booking: "Booking") -> None:
         )
     owner_id = booking.company.owner_id
     if booking.created_by_id != owner_id:  # the venue doesn't need a push for a booking it entered itself
+        batch_key, venue_data = _venue_batch(booking, "venue_bookings")
         await notify(
             session,
             owner_id,
             T.VENUE_NEW_BOOKING,
-            data,
-            ref=ref,
+            venue_data,
             dedup_key=f"venue_new:{booking.id}",
+            batch_key=batch_key,
+            item_key="booking_id",
             expires_at=booking.end_at,
         )
 
@@ -86,6 +99,11 @@ async def booking_cancelled(session: AsyncSession, booking: "Booking") -> None:
 
     ref = booking_ref(booking.id)
     await cancel_pending(session, ref)  # reminders, unsent confirmations
+    booking_id = str(booking.id)
+    owner_id = booking.company.owner_id
+    # A booking the venue hasn't heard about yet (held by quiet hours, or in a batch) is simply
+    # taken out again: "new booking" followed by "booking cancelled" would be noise.
+    await withdraw_batch_item(session, f"venue_bookings:{booking.company_id}", booking_id, "booking_id")
     if booking.end_at <= utcnow():
         return
     data = {
@@ -95,14 +113,19 @@ async def booking_cancelled(session: AsyncSession, booking: "Booking") -> None:
     }
     if booking.cancelled_by == CancelledBy.COMPANY and booking.user_id is not None:
         await notify(session, booking.user_id, T.BOOKING_CANCELLED, data, ref=ref, dedup_key=f"cancelled:{booking.id}")
-    elif booking.cancelled_by == CancelledBy.PLAYER:
+    elif booking.cancelled_by == CancelledBy.PLAYER and await announced(
+        session, T.VENUE_NEW_BOOKING, "booking_id", booking_id, owner_id
+    ):
+        batch_key, venue_data = _venue_batch(booking, "venue_cancellations")
+        venue_data["items"] = [data]
         await notify(
             session,
-            booking.company.owner_id,
+            owner_id,
             T.VENUE_BOOKING_CANCELLED,
-            data,
-            ref=ref,
+            venue_data,
             dedup_key=f"venue_cancelled:{booking.id}",
+            batch_key=batch_key,
+            item_key="booking_id",
             expires_at=booking.end_at,
         )
 
@@ -128,11 +151,18 @@ async def review_posted(session: AsyncSession, review: "Review", company: "Compa
         {
             "company_id": str(company.id),
             "venue": company.name,
-            "rating": review.rating,
-            "author": author_name,
-            "excerpt": _excerpt(review.comment),
+            "items": [
+                {
+                    "review_id": str(review.id),
+                    "rating": review.rating,
+                    "author": author_name,
+                    "excerpt": excerpt(review.comment),
+                }
+            ],
         },
         dedup_key=f"review:{review.id}",
+        batch_key=f"venue_reviews:{company.id}",
+        item_key="review_id",
         expires_at=utcnow() + timedelta(days=7),
     )
 
@@ -143,7 +173,7 @@ async def review_replied(session: AsyncSession, review: "Review", company: "Comp
         session,
         review.user_id,
         T.REVIEW_REPLY,
-        {"company_id": str(company.id), "venue": company.name, "excerpt": _excerpt(review.owner_reply)},
+        {"company_id": str(company.id), "venue": company.name, "excerpt": excerpt(review.owner_reply)},
         # One notification per reply; editing a reply a minute later doesn't notify again.
         dedup_key=f"reply:{review.id}",
         expires_at=utcnow() + timedelta(days=7),
@@ -186,11 +216,13 @@ async def fixtures_published(session: AsyncSession, league: "League", actor: "Us
 
     team_ids = (await session.scalars(select(Team.id).where(Team.league_id == league.id))).all()
     followers = await league_followers(session, league.id, team_ids) - {actor.id}
+    # Fixtures drawn again after followers already saw them are an update, not news.
+    updated = await announced(session, T.LEAGUE_FIXTURES, "league_id", str(league.id))
     await notify(
         session,
         followers,
         T.LEAGUE_FIXTURES,
-        {"league_id": str(league.id), "league": league.name, "items": []},
+        {"league_id": str(league.id), "league": league.name, "items": [], "updated": updated},
         batch_key=f"fixtures:{league.id}",
     )
 
@@ -234,6 +266,8 @@ async def match_result(
         "away": away,
         "home_score": match.home_score,
         "away_score": match.away_score,
+        # Followers already saw a score for this match: this one is a correction.
+        "corrected": await announced(session, T.MATCH_RESULTS, "match_id", str(match.id)),
     }
     await notify(
         session,
@@ -248,6 +282,88 @@ async def match_result(
 async def result_cleared(session: AsyncSession, league: "League", match: "Match") -> None:
     """A result removed before followers were told about it is quietly withdrawn."""
     await withdraw_batch_item(session, f"results:{league.id}", str(match.id), "match_id")
+
+
+# --- Joining leagues ------------------------------------------------------------------------------
+
+
+async def league_invited(
+    session: AsyncSession, league: "League", invite: "LeagueInvite", invitee_id: uuid.UUID, actor: "User | None"
+) -> None:
+    """``actor`` is None when the app itself asks (a league left without a main coordinator)."""
+    await notify(
+        session,
+        invitee_id,
+        T.LEAGUE_INVITE,
+        {
+            "invite_id": str(invite.id),
+            "league_id": str(league.id),
+            "league": league.name,
+            "by": actor.full_name if actor else None,
+            "role": invite.role.value,
+        },
+        ref=f"invite:{invite.id}",
+        # A raised role is news again.
+        dedup_key=f"invite:{invite.id}:{invite.role.value}",
+    )
+
+
+async def league_runners(session: AsyncSession, league_id: uuid.UUID, *, main_only: bool = False) -> set[uuid.UUID]:
+    """The main coordinators and (unless ``main_only``) coordinators of a league."""
+    from app.modules.leagues.models import LeagueMember, LeagueRole
+
+    roles = [LeagueRole.MAIN] if main_only else [LeagueRole.MAIN, LeagueRole.COORDINATOR]
+    query = select(LeagueMember.user_id).where(LeagueMember.league_id == league_id, LeagueMember.role.in_(roles))
+    return set((await session.scalars(query)).all())
+
+
+async def coordinator_left(session: AsyncSession, league: "League", leaver: "User") -> None:
+    """A main coordinator's account went away: the other main coordinators should know."""
+    await notify(
+        session,
+        await league_runners(session, league.id, main_only=True) - {leaver.id},
+        T.LEAGUE_COORDINATOR_LEFT,
+        {"league_id": str(league.id), "league": league.name, "name": leaver.full_name},
+    )
+
+
+async def league_invite_withdrawn(session: AsyncSession, invite_id: uuid.UUID) -> None:
+    await cancel_pending(session, f"invite:{invite_id}")
+
+
+async def join_requested(session: AsyncSession, league: "League", request: "JoinRequest", actor: "User") -> None:
+    await notify(
+        session,
+        await league_runners(session, league.id) - {actor.id},
+        T.LEAGUE_JOIN_REQUEST,
+        {
+            "league_id": str(league.id),
+            "league": league.name,
+            "items": [{"request_id": str(request.id), "team": request.team_name, "by": actor.full_name}],
+        },
+        batch_key=f"join:{league.id}",
+        item_key="request_id",
+    )
+
+
+async def join_request_withdrawn(session: AsyncSession, league_id: uuid.UUID, request_id: uuid.UUID) -> None:
+    await withdraw_batch_item(session, f"join:{league_id}", str(request_id), "request_id")
+
+
+async def join_answered(session: AsyncSession, league: "League", request: "JoinRequest", *, approved: bool) -> None:
+    await notify(
+        session,
+        request.user_id,
+        T.LEAGUE_JOIN_ANSWERED,
+        {
+            "league_id": str(league.id),
+            "league": league.name,
+            "team": request.team_name,
+            "approved": approved,
+            "reason": request.decline_reason,
+        },
+        dedup_key=f"join-answer:{request.id}",
+    )
 
 
 # --- Account --------------------------------------------------------------------------------------

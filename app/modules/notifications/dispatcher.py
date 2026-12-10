@@ -7,8 +7,10 @@ with ``FOR UPDATE SKIP LOCKED`` so a notification is handled by exactly one work
 For each notification, in order:
 1. Gone stale (a reminder after the game started) → EXPIRED, not shown.
 2. Not allowed yet (quiet hours, low priority at night) → moved to the next allowed moment.
-3. Worded in the person's language and added to their inbox.
-4. Pushed to their devices, unless the category is off, they have no device, or the hourly or
+3. No longer true (the booking was cancelled, the result cleared) → CANCELLED, not shown; otherwise
+   its details are refreshed (see ``freshness.py``).
+4. Worded in the person's language and added to their inbox.
+5. Pushed to their devices, unless the category is off, they have no device, or the hourly or
    daily cap is reached (then it's only in the inbox, STORED).
 """
 
@@ -23,10 +25,12 @@ from app.core.config import get_settings
 from app.core.database import SessionFactory
 from app.core.time import utcnow
 from app.modules.notifications.catalog import ALWAYS_ON, SPECS, NotificationType, Urgency
+from app.modules.notifications.freshness import refresh
 from app.modules.notifications.messages import render
 from app.modules.notifications.models import DeliveryStatus, Notification, NotificationSettings, PushDevice
 from app.modules.notifications.policy import QuietHours, next_delivery_time, zone
 from app.modules.notifications.push import PushMessage, SendResult, get_push_provider
+from app.modules.notifications.service import push_tag
 from app.modules.users.models import User
 
 logger = logging.getLogger(__name__)
@@ -133,6 +137,11 @@ async def _deliver(notification_id: uuid.UUID) -> None:
             return
 
         if n.title is None:
+            fresh = await refresh(session, n)
+            if fresh is None:  # no longer true (booking cancelled, result cleared...): never shown
+                n.status = DeliveryStatus.CANCELLED
+                return
+            n.data = fresh
             rendered = render(kind, n.data, user.locale, now)
             n.title, n.body, n.link = rendered.title, rendered.body, rendered.link
         n.delivered_at = n.delivered_at or now
@@ -155,7 +164,7 @@ async def _deliver(notification_id: uuid.UUID) -> None:
             "title": n.title or "",
             "body": n.body or "",
             "link": n.link or "",
-            "tag": n.ref or str(n.id),  # a later notification about the same booking replaces this one
+            "tag": push_tag(n),
             "sent_at": now.astimezone(UTC).isoformat(),
         }
         provider = get_push_provider()

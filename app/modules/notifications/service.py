@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from datetime import datetime, time, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -49,6 +49,17 @@ MAX_DEVICES_PER_USER = 10
 # --- Creating notifications -----------------------------------------------------------------------
 
 
+def push_tag(n: Notification) -> str:
+    """A later push about the same booking replaces the earlier one on the phone: "booking
+    cancelled" takes the place of "new booking" instead of sitting next to it."""
+    if n.ref:
+        return n.ref
+    items = n.data.get("items")
+    if isinstance(items, list) and len(items) == 1 and items[0].get("booking_id"):
+        return f"booking:{items[0]['booking_id']}"
+    return str(n.id)
+
+
 def _kick(session: AsyncSession) -> None:
     from app.modules.notifications.dispatcher import dispatch_due
 
@@ -81,30 +92,71 @@ async def notify(
         return
     spec = SPECS[kind]
     now = utcnow()
-    when = deliver_after or now + timedelta(seconds=spec.batch_seconds)
     for user_id in recipients:
-        inserted = await session.scalar(
-            insert(Notification)
-            .values(
-                id=uuid.uuid4(),
-                user_id=user_id,
-                type=kind.value,
-                category=spec.category.value,
-                data=data,
-                ref=ref,
-                dedup_key=dedup_key,
-                batch_key=batch_key,
-                status=DeliveryStatus.PENDING,
-                deliver_after=when,
-                expires_at=expires_at,
-                attempts=0,
-            )
-            .on_conflict_do_nothing()
-            .returning(Notification.id)
-        )
-        if inserted is None and batch_key is not None:
-            await _merge_into_batch(session, user_id, batch_key, data, item_key, expires_at)
+        when = deliver_after or now + timedelta(seconds=spec.batch_seconds)
+        if spec.throttle_seconds and batch_key is not None and deliver_after is None:
+            when = await _throttled_time(session, user_id, batch_key, now, spec.throttle_seconds)
+        row = {
+            "user_id": user_id,
+            "type": kind.value,
+            "category": spec.category.value,
+            "data": data,
+            "ref": ref,
+            "dedup_key": dedup_key,
+            "batch_key": batch_key,
+            "status": DeliveryStatus.PENDING,
+            "deliver_after": when,
+            "expires_at": expires_at,
+            "attempts": 0,
+        }
+        if await _insert(session, row) or batch_key is None:
+            continue  # queued, or a duplicate of something already queued or sent
+        if not await _merge_into_batch(session, user_id, batch_key, data, item_key, expires_at):
+            # The waiting batch was claimed for sending a moment ago: this starts the next one.
+            row["deliver_after"] = now + timedelta(seconds=spec.throttle_seconds or spec.batch_seconds)
+            await _insert(session, row)
     _kick(session)
+
+
+async def _insert(session: AsyncSession, row: dict[str, Any]) -> bool:
+    """False when a unique key says it's already there (same dedup key, or a waiting batch)."""
+    inserted = await session.scalar(
+        insert(Notification).values(id=uuid.uuid4(), **row).on_conflict_do_nothing().returning(Notification.id)
+    )
+    return inserted is not None
+
+
+async def _throttled_time(
+    session: AsyncSession, user_id: uuid.UUID, batch_key: str, now: datetime, window_seconds: int
+) -> datetime:
+    """Now, unless one of the same kind went out within the window: then when the window ends."""
+    window = timedelta(seconds=window_seconds)
+    last = await session.scalar(
+        select(func.max(Notification.delivered_at)).where(
+            Notification.user_id == user_id,
+            Notification.batch_key == batch_key,
+            Notification.status.in_(VISIBLE_STATUSES),
+            Notification.delivered_at > now - window,
+        )
+    )
+    return last + window if last is not None else now
+
+
+async def announced(
+    session: AsyncSession, kind: NotificationType, item_key: str, item_id: str, user_id: uuid.UUID | None = None
+) -> bool:
+    """Whether someone (or ``user_id``) was already told about this item, on its own or in a batch."""
+    query = select(Notification.id).where(
+        Notification.type == kind.value,
+        Notification.status.in_(VISIBLE_STATUSES),
+        or_(
+            Notification.data.contains({item_key: item_id}),
+            Notification.data.contains({"items": [{item_key: item_id}]}),
+        ),
+    )
+    if user_id is not None:
+        query = query.where(Notification.user_id == user_id)
+    return await session.scalar(query.limit(1)) is not None
 
 
 async def _merge_into_batch(
@@ -114,7 +166,8 @@ async def _merge_into_batch(
     data: dict[str, Any],
     item_key: str,
     expires_at: datetime | None,
-) -> None:
+) -> bool:
+    """Adds the items to the waiting batch. False if there is no waiting batch (any more)."""
     pending = await session.scalar(
         select(Notification)
         .where(
@@ -125,13 +178,14 @@ async def _merge_into_batch(
         .with_for_update()
     )
     if pending is None:
-        return  # just claimed for sending: the earlier items go out, this one is a duplicate edge case
+        return False
     items: list[dict[str, Any]] = list(pending.data.get("items", []))
     for item in data.get("items", []):
         items = [i for i in items if i.get(item_key) != item.get(item_key)] + [item]
     pending.data = {**data, "items": items}
     if expires_at is not None and (pending.expires_at is None or expires_at > pending.expires_at):
         pending.expires_at = expires_at
+    return True
 
 
 async def cancel_pending(session: AsyncSession, ref: str, types: Iterable[NotificationType] | None = None) -> None:
@@ -295,6 +349,7 @@ def _out(n: Notification) -> NotificationOut:
         link=n.link,
         created_at=n.delivered_at or n.created_at,
         read=n.read_at is not None,
+        tag=push_tag(n),
     )
 
 

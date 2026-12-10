@@ -122,21 +122,51 @@ def _review_reply(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, st
     return f"{d['venue']} replied to your review", d.get("excerpt") or "Tap to read it."
 
 
+def _items(d: dict[str, Any]) -> list[dict[str, Any]]:
+    """Batched types keep their entries in ``items``; older single-entry rows are the entry itself."""
+    items = d.get("items")
+    return items if isinstance(items, list) and items else [d]
+
+
+def _listing(parts: list[str], lc: Locale, limit: int = 3) -> str:
+    """'A, B and C' / 'A, B and 2 more' (Greek: 'A, B και άλλες 2')."""
+    shown, rest = parts[:limit], len(parts) - limit
+    if rest > 0:
+        return ", ".join(shown) + (f" και άλλες {rest}" if lc == "el" else f" and {rest} more")
+    if len(shown) == 1:
+        return shown[0]
+    return ", ".join(shown[:-1]) + (" και " if lc == "el" else " and ") + shown[-1]
+
+
 def _venue_new_booking(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
-    at = when(d["start"], d["tz"], lc, now)
-    paid = d.get("paid_online")
+    items = sorted(_items(d), key=lambda i: i["start"])
+    if len(items) > 1:
+        slots = [f"{when(i['start'], i['tz'], lc, now)} ({i['field']})" for i in items]
+        if lc == "el":
+            return f"{len(items)} νέες κρατήσεις · {d['venue']}", _listing(slots, lc)
+        return f"{len(items)} new bookings · {d['venue']}", _listing(slots, lc)
+    b = items[0]
+    at = when(b["start"], b["tz"], lc, now)
+    paid = b.get("paid_online")
     if lc == "el":
         pay = "πληρωμένη με κάρτα" if paid else "πληρωμή στο γήπεδο"
-        return f"Νέα κράτηση · {d['field']}", f"{d['customer']} · {at} · {d['price']} ({pay})"
+        return f"Νέα κράτηση · {b['field']}", f"{b['customer']} · {at} · {b['price']} ({pay})"
     pay = "paid by card" if paid else "pay at the venue"
-    return f"New booking · {d['field']}", f"{d['customer']} · {at} · {d['price']} ({pay})"
+    return f"New booking · {b['field']}", f"{b['customer']} · {at} · {b['price']} ({pay})"
 
 
 def _venue_booking_cancelled(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
-    at = when(d["start"], d["tz"], lc, now)
+    items = sorted(_items(d), key=lambda i: i["start"])
+    if len(items) > 1:
+        slots = [f"{when(i['start'], i['tz'], lc, now)} ({i['field']})" for i in items]
+        if lc == "el":
+            return f"{len(items)} ακυρώσεις · {d['venue']}", f"Ξανά διαθέσιμες: {_listing(slots, lc)}"
+        return f"{len(items)} bookings cancelled · {d['venue']}", f"Free again: {_listing(slots, lc)}"
+    b = items[0]
+    at = when(b["start"], b["tz"], lc, now)
     if lc == "el":
-        return f"Ακύρωση κράτησης · {d['field']}", f"Ο/Η {d['customer']} ακύρωσε για {at}. Η ώρα είναι πάλι διαθέσιμη."
-    return f"Booking cancelled · {d['field']}", f"{d['customer']} cancelled {at}. The slot is free again."
+        return f"Ακύρωση κράτησης · {b['field']}", f"Ο/Η {b['customer']} ακύρωσε για {at}. Η ώρα είναι πάλι διαθέσιμη."
+    return f"Booking cancelled · {b['field']}", f"{b['customer']} cancelled {at}. The slot is free again."
 
 
 def _venue_payouts_ready(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
@@ -145,15 +175,33 @@ def _venue_payouts_ready(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[
     return "Card payments are live", f"Players can now pay online when they book {d['venue']}."
 
 
+def _stars(rating: int) -> str:
+    return "★" * rating + "☆" * (5 - rating)
+
+
 def _venue_new_review(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
-    stars = "★" * int(d["rating"]) + "☆" * (5 - int(d["rating"]))
-    excerpt = d.get("excerpt")
+    items = _items(d)
+    if len(items) > 1:
+        average = sum(int(i["rating"]) for i in items) / len(items)
+        if lc == "el":
+            return (
+                f"{len(items)} νέες κριτικές για το {d['venue']}",
+                f"Μέσος όρος {average:.1f} ★. Πάτα για να απαντήσεις.",
+            )
+        return f"{len(items)} new reviews for {d['venue']}", f"Average {average:.1f} ★. Tap to read and reply."
+    r = items[0]
+    excerpt = r.get("excerpt")
+    stars = _stars(int(r["rating"]))
     if lc == "el":
-        return f"Νέα κριτική για το {d['venue']}", f"{stars} από {d['author']}" + (f": «{excerpt}»" if excerpt else "")
-    return f"New review for {d['venue']}", f"{stars} from {d['author']}" + (f": “{excerpt}”" if excerpt else "")
+        return f"Νέα κριτική για το {d['venue']}", f"{stars} από {r['author']}" + (f": «{excerpt}»" if excerpt else "")
+    return f"New review for {d['venue']}", f"{stars} from {r['author']}" + (f": “{excerpt}”" if excerpt else "")
 
 
 def _league_fixtures(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    if d.get("updated"):
+        if lc == "el":
+            return f"{d['league']}: το πρόγραμμα άλλαξε", "Δες τις νέες ημερομηνίες των αγώνων."
+        return f"{d['league']}: fixtures updated", "See the new match dates."
     if lc == "el":
         return f"{d['league']}: νέο πρόγραμμα αγώνων", "Δες πότε και πού παίζει η ομάδα σου."
     return f"{d['league']}: new fixtures", "See when and where your team plays."
@@ -190,15 +238,74 @@ def _match_reminder(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, 
 def _match_results(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
     items: list[dict[str, Any]] = d["items"]
     if len(items) == 1:
-        return (
-            (f"Τελικό: {_score(items[0])}", d["league"])
-            if lc == "el"
-            else (f"Full time: {_score(items[0])}", d["league"])
-        )
+        item = items[0]
+        if item.get("corrected"):
+            if lc == "el":
+                return f"Διόρθωση αποτελέσματος: {_score(item)}", d["league"]
+            return f"Result corrected: {_score(item)}", d["league"]
+        return (f"Τελικό: {_score(item)}", d["league"]) if lc == "el" else (f"Full time: {_score(item)}", d["league"])
     lines = ", ".join(_score(i) for i in items[:3]) + ("…" if len(items) > 3 else "")
     if lc == "el":
         return f"{d['league']}: {len(items)} νέα αποτελέσματα", lines
     return f"{d['league']}: {len(items)} new results", lines
+
+
+_ROLE_INVITES: dict[str, dict[Locale, tuple[str, str]]] = {
+    "member": {
+        "en": ("You're invited to {league}", "{by} invited you to the league. Tap to answer."),
+        "el": ("Πρόσκληση στο {league}", "{by} σε προσκαλεί στο πρωτάθλημα. Πάτα για να απαντήσεις."),
+    },
+    "coordinator": {
+        "en": ("Coordinate {league}?", "{by} asks you to help run the league: teams, fixtures and results."),
+        "el": ("Συντονιστής στο {league};", "{by} σου ζητά να βοηθήσεις: ομάδες, πρόγραμμα και αποτελέσματα."),
+    },
+    "main": {
+        "en": ("Become main coordinator of {league}?", "{by} asks you to run the league with full rights."),
+        "el": ("Κύριος συντονιστής στο {league};", "{by} σου ζητά να αναλάβεις το πρωτάθλημα με όλα τα δικαιώματα."),
+    },
+}
+
+
+def _league_invite(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    role = d.get("role") or "member"
+    title, body = _ROLE_INVITES.get(role, _ROLE_INVITES["member"])[lc]
+    if not d.get("by"):  # the league lost its last main coordinator
+        body = (
+            "Το πρωτάθλημα έμεινε χωρίς κύριο συντονιστή. Πάτα για να το αναλάβεις."
+            if lc == "el"
+            else "The league has no main coordinator any more. Tap to take over."
+        )
+    return title.format(league=d["league"]), body.format(by=d.get("by") or "")
+
+
+def _league_coordinator_left(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    if lc == "el":
+        return f"{d['league']}: αποχώρηση κύριου συντονιστή", f"Ο λογαριασμός του/της {d['name']} διαγράφηκε."
+    return f"{d['league']}: a main coordinator left", f"{d['name']} deleted their account."
+
+
+def _league_join_request(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    items: list[dict[str, Any]] = d["items"]
+    if len(items) > 1:
+        teams = ", ".join(i["team"] for i in items[:3]) + ("…" if len(items) > 3 else "")
+        if lc == "el":
+            return f"{d['league']}: {len(items)} αιτήματα συμμετοχής", teams
+        return f"{d['league']}: {len(items)} join requests", teams
+    item = items[0]
+    if lc == "el":
+        return f"Η ομάδα {item['team']} θέλει να μπει", f"{item['by']} ζητά συμμετοχή στο {d['league']}."
+    return f"{item['team']} asks to join", f"{item['by']} wants to enter {d['league']}."
+
+
+def _league_join_answered(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
+    if d.get("approved"):
+        if lc == "el":
+            return f"Η ομάδα {d['team']} μπήκε στο {d['league']}", "Πρόσθεσε τους παίκτες σου και δες το πρόγραμμα."
+        return f"{d['team']} is in {d['league']}", "Add your players and check the fixtures."
+    reason = d.get("reason")
+    if lc == "el":
+        return f"Το αίτημα για το {d['league']} δεν έγινε δεκτό", reason or "Ο διοργανωτής δεν έδωσε λόγο."
+    return f"Your request to join {d['league']} was declined", reason or "The organizer didn't give a reason."
 
 
 def _new_sign_in(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
@@ -243,6 +350,10 @@ _RENDERERS: dict[T, Callable[[dict[str, Any], Locale, datetime], tuple[str, str]
     T.MATCH_CHANGED: _match_changed,
     T.MATCH_REMINDER: _match_reminder,
     T.MATCH_RESULTS: _match_results,
+    T.LEAGUE_INVITE: _league_invite,
+    T.LEAGUE_JOIN_REQUEST: _league_join_request,
+    T.LEAGUE_JOIN_ANSWERED: _league_join_answered,
+    T.LEAGUE_COORDINATOR_LEFT: _league_coordinator_left,
     T.NEW_SIGN_IN: _new_sign_in,
     T.SECURITY: _security,
 }
@@ -258,7 +369,10 @@ def link_for(kind: T, d: dict[str, Any]) -> str:
         case T.REVIEW_REPLY:
             return f"sportspot://venues/{d['company_id']}/reviews"
         case T.VENUE_NEW_BOOKING | T.VENUE_BOOKING_CANCELLED:
-            return f"sportspot://owner/bookings/{d['booking_id']}"
+            items = _items(d)
+            if len(items) == 1:
+                return f"sportspot://owner/bookings/{items[0]['booking_id']}"
+            return "sportspot://owner/bookings"
         case T.VENUE_PAYOUTS_READY:
             return f"sportspot://owner/venues/{d['company_id']}/edit"
         case T.VENUE_NEW_REVIEW:
@@ -270,8 +384,12 @@ def link_for(kind: T, d: dict[str, Any]) -> str:
             if len(items) == 1:
                 return f"sportspot://matches/{items[0]['match_id']}"
             return f"sportspot://leagues/{d['league_id']}"
-        case T.LEAGUE_FIXTURES:
+        case T.LEAGUE_FIXTURES | T.LEAGUE_JOIN_ANSWERED | T.LEAGUE_COORDINATOR_LEFT:
             return f"sportspot://leagues/{d['league_id']}"
+        case T.LEAGUE_INVITE:
+            return "sportspot://leagues/invitations"
+        case T.LEAGUE_JOIN_REQUEST:
+            return f"sportspot://leagues/{d['league_id']}/requests"
         case T.NEW_SIGN_IN | T.SECURITY:
             return "sportspot://account/security"
     return "sportspot://notifications"
