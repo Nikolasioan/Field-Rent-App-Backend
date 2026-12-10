@@ -160,6 +160,31 @@ async def _league_exists(session: AsyncSession, n: Notification) -> Data | None:
     return n.data if league_id and await session.get(League, league_id) is not None else None
 
 
+async def _invite_open(session: AsyncSession, n: Notification) -> Data | None:
+    from app.modules.leagues.models import LeagueInvite
+
+    invite_id = _id(n.data.get("invite_id"))
+    return n.data if invite_id and await session.get(LeagueInvite, invite_id) is not None else None
+
+
+async def _join_requests(session: AsyncSession, n: Notification) -> Data | None:
+    """Only requests still waiting for an answer."""
+    from app.modules.leagues.models import JoinRequest, JoinRequestStatus
+
+    items = n.data.get("items") or []
+    ids = [i for i in (_id(item.get("request_id")) for item in items) if i is not None]
+    waiting = {
+        str(i)
+        for i in (
+            await session.scalars(
+                select(JoinRequest.id).where(JoinRequest.id.in_(ids), JoinRequest.status == JoinRequestStatus.PENDING)
+            )
+        ).all()
+    }
+    kept = [item for item in items if item.get("request_id") in waiting]
+    return {**n.data, "items": kept} if kept else None
+
+
 _CHECKS: dict[T, Check] = {
     T.BOOKING_CONFIRMED: _booking_still_on,
     T.BOOKING_REMINDER_DAY: _booking_still_on,
@@ -172,6 +197,8 @@ _CHECKS: dict[T, Check] = {
     T.MATCH_CHANGED: _match_changes,
     T.MATCH_REMINDER: _match_reminder,
     T.MATCH_RESULTS: _match_results,
+    T.LEAGUE_INVITE: _invite_open,
+    T.LEAGUE_JOIN_REQUEST: _join_requests,
 }
 
 

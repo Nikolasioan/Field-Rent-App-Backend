@@ -175,6 +175,26 @@ def test_every_type_renders_in_both_languages() -> None:
             "tz": "Europe/Athens",
         },
         NotificationType.MATCH_RESULTS: {"league_id": "l", "league": "Cup", "items": [item, {**item, "match_id": "n"}]},
+        NotificationType.LEAGUE_INVITE: {
+            "invite_id": "i",
+            "league_id": "l",
+            "league": "Cup",
+            "by": "Nikos K.",
+            "role": "coordinator",
+        },
+        NotificationType.LEAGUE_JOIN_REQUEST: {
+            "league_id": "l",
+            "league": "Cup",
+            "items": [{"request_id": "r", "team": "Lions", "by": "Maria P."}],
+        },
+        NotificationType.LEAGUE_JOIN_ANSWERED: {
+            "league_id": "l",
+            "league": "Cup",
+            "team": "Lions",
+            "approved": False,
+            "reason": None,
+        },
+        NotificationType.LEAGUE_COORDINATOR_LEFT: {"league_id": "l", "league": "Cup", "name": "Nikos K."},
         NotificationType.NEW_SIGN_IN: {"device": "Pixel 9"},
         NotificationType.SECURITY: {"event": "provider_linked", "detail": "google"},
     }

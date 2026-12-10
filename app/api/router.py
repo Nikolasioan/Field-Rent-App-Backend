@@ -13,7 +13,14 @@ from app.modules.companies.router import public_router as companies_router
 from app.modules.favorites.router import router as favorites_router
 from app.modules.fields.router import owner_router as fields_owner_router
 from app.modules.fields.router import public_router as fields_router
-from app.modules.leagues.router import leagues_router, matches_router, players_router, teams_router
+from app.modules.leagues.router import (
+    invites_router,
+    join_requests_router,
+    leagues_router,
+    matches_router,
+    players_router,
+    teams_router,
+)
 from app.modules.legal.router import router as legal_router
 from app.modules.notifications.router import router as notifications_router
 from app.modules.payments.router import owner_router as payments_owner_router
@@ -38,6 +45,8 @@ for router in (
     reviews_router,
     payments_router,
     leagues_router,
+    join_requests_router,
+    invites_router,
     teams_router,
     players_router,
     matches_router,

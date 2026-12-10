@@ -81,6 +81,19 @@ manage their fields, opening hours and bookings in the same app.
   places that qualify from each group.
 - Leaderboards (goals, assists, cards; points, rebounds, assists, steals, blocks per game; volleyball
   points, aces, blocks) and football suspensions from red cards and accumulated yellows.
+- Joining. Public leagues can take join requests: anyone signs up their team (name, colours, players,
+  a phone and a note) and the organizer approves or declines each one, with an optional reason. The
+  switch can change at any time; requests stop by themselves once the fixtures are drawn or the league
+  is full. An approved team is created with its players and its manager keeps the roster up to date.
+  Private leagues are visible only to the organizer and members. Members join by an email invitation or
+  the league's 8-letter invite code (which the organizer can renew or turn off), find the league under
+  My leagues, can leave at any time, and the organizer can remove them at any time.
+- Coordinators. Whoever creates a league is its main coordinator. Main coordinators can invite more
+  main coordinators or regular coordinators, remove regular coordinators at any time, and are the only
+  ones who can edit or delete the league. Regular coordinators run the day to day (results, fixtures,
+  teams, members) and can step down at any time. A main coordinator can only step down, or delete
+  their account, once someone else is main too; if an account disappears another way, the
+  longest-serving coordinator is invited to take over.
 
 ## Repository layout
 
@@ -193,10 +206,15 @@ The API assumes every request may be hand-crafted (curl, scripts), not sent by t
   so nobody can pre-register someone else's address; Facebook never links automatically.
 - **Abuse limits**: Redis rate limits per IP and per account on login, registration, social sign-in, codes, reset, booking
   and reviews; caps on pending and upcoming bookings per player; idempotency keys on booking creation.
-- **Leagues**: only the organizer can change a league, its teams, players or results (`404` for anyone
-  else); results are validated against the sport's rules and the teams' own rosters, so nobody can
+- **Leagues**: only coordinators can change a league's teams, players or results (`404` for anyone
+  else; a team's manager may change only its players), and only main coordinators can change the
+  league itself, delete it or manage coordinators (`403` for regular coordinators). Private leagues, their tables, matches and teams
+  answer `404` to everyone but coordinators and members, on every endpoint; turning a league private
+  or removing a member also stops their notifications. Invitations never reveal whether an email has an
+  account, are only shown to a confirmed address, and invite codes are rate limited against guessing;
+  results are validated against the sport's rules and the teams' own rosters, so nobody can
   post impossible scores or stats for players of another team. Captains' phone numbers are shown to
-  the organizer only.
+  coordinators only.
 - **Play Integrity**: sign-up, sign-in, password reset, booking, reviews and venue creation can
   require a Play Integrity token bound to the exact request (method, path, body hash), proving the
   call comes from the genuine app from Google Play on a genuine device. Tokens are single-use and

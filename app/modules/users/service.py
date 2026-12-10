@@ -14,6 +14,7 @@ from app.modules.auth.service import revoke_all_sessions
 from app.modules.bookings.models import Booking, BookingStatus
 from app.modules.companies.models import Company
 from app.modules.favorites.models import Favorite
+from app.modules.leagues.membership import leagues_needing_successor, release_user
 from app.modules.notifications.service import forget_user as forget_notifications
 from app.modules.recommendations.activity import forget_activity
 from app.modules.reviews.models import Review
@@ -64,6 +65,13 @@ async def delete_account(session: AsyncSession, user: User, password: str | None
     owned = await session.scalar(select(func.count()).where(Company.owner_id == user.id, Company.is_active.is_(True)))
     if owned:
         raise Conflict("Deactivate your companies before deleting your account", code="has_companies")
+    orphaned = await leagues_needing_successor(session, user)
+    if orphaned:
+        raise Conflict(
+            "Make someone else main coordinator of your leagues, or delete them, before deleting your account",
+            code="sole_main_coordinator",
+            details=[{"league_id": str(league.id), "name": league.name} for league in orphaned],
+        )
 
     reviewed: list[uuid.UUID] = list(
         (await session.scalars(select(Review.company_id).where(Review.user_id == user.id))).all()
@@ -83,6 +91,7 @@ async def delete_account(session: AsyncSession, user: User, password: str | None
     if user.password_hash is None and code:
         await consume_code(session, user, CodePurpose.ACCOUNT_DELETION, code)
 
+    await release_user(session, user)  # before the name goes: other coordinators are told who left
     emails.security_notice(session, user, "account_deleted")
     await forget_notifications(session, user.id)
     user.identities.clear()  # frees the Google/Facebook accounts to sign up again
