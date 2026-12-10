@@ -223,7 +223,8 @@ async def update_company(
     session: AsyncSession, company_id: uuid.UUID, owner: User, data: CompanyUpdate
 ) -> OwnerCompanyOut:
     company = await get_owned_company(session, company_id, owner, for_update=True)
-    changes = data.model_dump(exclude_unset=True)
+    changes = data.model_dump(exclude_unset=True, exclude=_CLOSURE_OPTIONS)
+    closing = changes.get("is_active") is False and company.is_active
     if "website" in changes:
         changes["website"] = str(data.website) if data.website else None
     for key, value in changes.items():
@@ -232,9 +233,27 @@ async def update_company(
         setattr(company, key, value)
     if (company.latitude is None) != (company.longitude is None):
         raise ValidationFailed("Latitude and longitude must be set together", code="invalid_location")
+    if closing:  # last: every other check has passed before any booking is cancelled and refunded
+        await _close(session, company, data)
     await session.flush()
     await session.refresh(company, ["fields"])
     return _detail(company, OwnerCompanyOut, active_fields_only=False)
+
+
+_CLOSURE_OPTIONS = {"cancel_upcoming_bookings", "cancellation_reason"}
+
+
+async def _close(session: AsyncSession, company: Company, data: CompanyUpdate) -> None:
+    """Taking the venue off the app. Its fields are locked first so no booking slips in meanwhile."""
+    from app.modules.bookings.service import release_for_closure  # bookings depends on companies
+
+    await session.execute(select(Field.id).where(Field.company_id == company.id).with_for_update())
+    await release_for_closure(
+        session,
+        company_id=company.id,
+        cancel=data.cancel_upcoming_bookings,
+        reason=data.cancellation_reason or "The venue is closed on the app",
+    )
 
 
 async def set_company_image(

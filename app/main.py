@@ -18,6 +18,7 @@ from app.core.database import engine
 from app.core.errors import register_exception_handlers
 from app.core.middleware import BodySizeLimitMiddleware, RequestContextMiddleware, SecurityHeadersMiddleware
 from app.modules.bookings.jobs import run_periodically
+from app.modules.leagues.share import router as league_share_router
 
 
 def create_app() -> FastAPI:
@@ -54,6 +55,7 @@ def create_app() -> FastAPI:
 
     register_exception_handlers(app)
     app.include_router(api_router, prefix=settings.api_prefix)
+    app.include_router(league_share_router)  # short links at the site root: /l/{id}
 
     media_root = Path(settings.media_root)
     media_root.mkdir(parents=True, exist_ok=True)

@@ -26,7 +26,7 @@ from app.modules.leagues.schemas import (
     JoinRequestOut,
     PlayerCreate,
 )
-from app.modules.leagues.service import MAX_TEAMS, join_closed_reason
+from app.modules.leagues.service import join_closed_reason, team_cap
 from app.modules.notifications import events
 from app.modules.users.models import User
 
@@ -39,9 +39,9 @@ async def _closed_reason(session: AsyncSession, league: League) -> str | None:
     return join_closed_reason(league, teams, has_matches)
 
 
-def _closed_error(reason: str) -> Conflict:
+def _closed_error(league: League, reason: str) -> Conflict:
     if reason == "full":
-        return Conflict(f"The league already has {MAX_TEAMS} teams", code="team_limit")
+        return Conflict(f"The league is full ({team_cap(league)} teams)", code="team_limit")
     return Conflict("The fixtures are already drawn, so no new teams can join", code="schedule_exists")
 
 
@@ -69,7 +69,7 @@ async def create(session: AsyncSession, league_id: uuid.UUID, user: User, data: 
     if await is_organizer(session, league.id, user):
         raise Conflict("You run this league; add your team directly", code="organizer")
     if (reason := await _closed_reason(session, league)) is not None:
-        raise _closed_error(reason)
+        raise _closed_error(league, reason)
     has_team = await session.scalar(select(Team.id).where(Team.league_id == league.id, Team.manager_id == user.id))
     if has_team is not None:
         raise Conflict("Your team is already in this league", code="already_in_league")
@@ -162,7 +162,7 @@ async def _organized_request(session: AsyncSession, request_id: uuid.UUID, user:
 async def approve(session: AsyncSession, request_id: uuid.UUID, user: User) -> JoinRequestBrief:
     league, item = await _organized_request(session, request_id, user)
     if (reason := await _closed_reason(session, league)) is not None:
-        raise _closed_error(reason)
+        raise _closed_error(league, reason)
     if await _name_taken(session, league.id, item.team_name):
         raise Conflict("A team with this name is already in the league", code="team_exists")
     applicant = await session.get(User, item.user_id)

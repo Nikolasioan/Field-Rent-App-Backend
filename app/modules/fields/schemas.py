@@ -34,6 +34,9 @@ class FieldUpdate(RequestModel):
     base_price_cents: PriceCents | None = None
     sort_order: Annotated[int, PydField(ge=0, le=1000)] | None = None
     is_active: bool | None = None
+    # Closing a field with bookings ahead: the owner confirms they are cancelled (and refunded).
+    cancel_upcoming_bookings: bool = False
+    cancellation_reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] | None = None
 
 
 class FieldPhotoOut(ResponseModel):

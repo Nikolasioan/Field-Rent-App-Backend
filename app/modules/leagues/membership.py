@@ -31,10 +31,12 @@ from app.modules.leagues.models import (
     JoinRequest,
     JoinRequestStatus,
     League,
+    LeagueFollow,
     LeagueInvite,
     LeagueMember,
     LeagueRole,
     Team,
+    TeamFollow,
 )
 from app.modules.leagues.schemas import (
     InviteCodeOut,
@@ -453,7 +455,7 @@ async def leagues_needing_successor(session: AsyncSession, user: User) -> list[L
 
 
 async def release_user(session: AsyncSession, user: User) -> None:
-    """Take an account that is going away out of every league.
+    """Take an account that is going away out of every league, and drop everything it followed.
 
     Other main coordinators hear that a main coordinator left. If a league is left with no main
     coordinator at all (an account removed without the usual checks, such as by an administrator),
@@ -472,6 +474,9 @@ async def release_user(session: AsyncSession, user: User) -> None:
     await session.execute(
         delete(JoinRequest).where(JoinRequest.user_id == user.id, JoinRequest.status == JoinRequestStatus.PENDING)
     )
+    # Following is personal: nothing about the leagues and teams they followed is kept.
+    await session.execute(delete(LeagueFollow).where(LeagueFollow.user_id == user.id))
+    await session.execute(delete(TeamFollow).where(TeamFollow.user_id == user.id))
     await session.flush()
 
 
