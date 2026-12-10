@@ -123,7 +123,7 @@ async def test_today_summary(client: AsyncClient) -> None:
     venue = await _played_week(client)
     cid, h, fid = venue["company"]["id"], venue["h"], venue["field"]["id"]
     today = datetime.now(TZ).date()
-    late = min(datetime.now(TZ).hour + 2, 22)
+    late = min(max(datetime.now(TZ).hour + 2, 9), 22)  # within the 08:00-23:00 hours, still ahead
     if datetime.now(TZ).hour < 21:
         body = manual(local_dt(today, late))
         assert (await client.post(f"{API}/owner/fields/{fid}/bookings", headers=h, json=body)).status_code == 201
