@@ -22,7 +22,7 @@ class Category(StrEnum):
     REMINDERS = "reminders"  # the day before and two hours before your game
     REVIEWS = "reviews"  # "how was your game?" and venue replies to your review
     LEAGUES = "leagues"  # leagues and teams you follow
-    VENUE_BOOKINGS = "venue_bookings"  # owners: new and cancelled bookings, payouts
+    VENUE_BOOKINGS = "venue_bookings"  # owners: new and cancelled bookings, payouts, weekly summary
     VENUE_REVIEWS = "venue_reviews"  # owners: new reviews
     ACCOUNT = "account"  # security alerts, always on
 
@@ -49,6 +49,7 @@ class NotificationType(StrEnum):
     VENUE_BOOKING_CANCELLED = "venue_booking_cancelled"  # by the player
     VENUE_PAYOUTS_READY = "venue_payouts_ready"
     VENUE_NEW_REVIEW = "venue_new_review"
+    VENUE_WEEKLY_SUMMARY = "venue_weekly_summary"  # owners: Monday morning, how last week went
     LEAGUE_FIXTURES = "league_fixtures"
     MATCH_CHANGED = "match_changed"
     MATCH_REMINDER = "match_reminder"
@@ -88,6 +89,7 @@ SPECS: dict[NotificationType, Spec] = {
     NotificationType.VENUE_BOOKING_CANCELLED: Spec(Category.VENUE_BOOKINGS, Urgency.HIGH, throttle_seconds=10 * 60),
     NotificationType.VENUE_PAYOUTS_READY: Spec(Category.VENUE_BOOKINGS, Urgency.HIGH),
     NotificationType.VENUE_NEW_REVIEW: Spec(Category.VENUE_REVIEWS, Urgency.LOW, throttle_seconds=60 * 60),
+    NotificationType.VENUE_WEEKLY_SUMMARY: Spec(Category.VENUE_BOOKINGS, Urgency.LOW),
     # Organizers often regenerate fixtures or fix a typo right after: wait before telling followers.
     NotificationType.LEAGUE_FIXTURES: Spec(Category.LEAGUES, Urgency.LOW, batch_seconds=15 * 60),
     NotificationType.MATCH_CHANGED: Spec(Category.LEAGUES, Urgency.HIGH, batch_seconds=5 * 60),

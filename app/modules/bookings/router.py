@@ -8,21 +8,23 @@ from app.api.deps import CurrentOwner, CurrentUser, Pagination, SessionDep, Veri
 from app.core.integrity import RequireIntegrity
 from app.core.rate_limit import RateLimit
 from app.core.schemas import Page
-from app.modules.bookings import service
-from app.modules.bookings.dashboard import company_dashboard
+from app.modules.bookings import manual, service
 from app.modules.bookings.schemas import (
     BookingCreate,
     BookingCreatedOut,
     BookingOut,
     BookingScope,
     CancelRequest,
-    DashboardOut,
+    CustomerOut,
     OwnerBookingCreate,
     OwnerBookingOut,
     OwnerBookingsQuery,
     OwnerBookingUpdate,
     OwnerCancelRequest,
+    OwnerSeriesCreate,
+    OwnerSeriesCreatedOut,
     PaymentSheetOut,
+    SeriesPreviewOut,
 )
 from app.modules.companies.service import get_owned_company
 from app.modules.payments import service as payments
@@ -96,30 +98,75 @@ async def company_bookings(
     return await service.list_company_bookings(session, company, query)
 
 
-@owner_router.post("/fields/{field_id}/bookings", response_model=OwnerBookingOut, status_code=status.HTTP_201_CREATED)
+@owner_router.get("/companies/{company_id}/bookings/unpaid", response_model=list[OwnerBookingOut])
+async def unpaid_bookings(company_id: uuid.UUID, owner: CurrentOwner, session: SessionDep) -> list[OwnerBookingOut]:
+    """Played, pay-at-the-venue bookings not marked paid yet (last 90 days): money to collect."""
+    return await service.list_unpaid(session, await get_owned_company(session, company_id, owner))
+
+
+@owner_router.get("/companies/{company_id}/customers", response_model=list[CustomerOut])
+async def search_customers(
+    company_id: uuid.UUID,
+    owner: CurrentOwner,
+    session: SessionDep,
+    q: Annotated[str, Query(min_length=2, max_length=50)],
+) -> list[CustomerOut]:
+    company = await get_owned_company(session, company_id, owner)
+    return await manual.search_customers(session, company, q.strip())
+
+
+_manual_limit = Depends(RateLimit("owner_booking_create", limit=300, window_seconds=3600))
+
+
+@owner_router.post(
+    "/fields/{field_id}/bookings",
+    response_model=OwnerBookingOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[_manual_limit],
+)
 async def create_manual_booking(
     field_id: uuid.UUID, data: OwnerBookingCreate, owner: CurrentOwner, session: SessionDep
 ) -> OwnerBookingOut:
-    return await service.create_owner_booking(session, owner, field_id, data)
+    return await manual.create_owner_booking(session, owner, field_id, data)
+
+
+@owner_router.post("/fields/{field_id}/bookings/series/preview", response_model=SeriesPreviewOut)
+async def preview_series(
+    field_id: uuid.UUID, data: OwnerSeriesCreate, owner: CurrentOwner, session: SessionDep
+) -> SeriesPreviewOut:
+    """Which weeks are free, before creating a weekly series. Changes nothing."""
+    return await manual.preview_series(session, owner, field_id, data)
+
+
+@owner_router.post(
+    "/fields/{field_id}/bookings/series",
+    response_model=OwnerSeriesCreatedOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[_manual_limit],
+)
+async def create_series(
+    field_id: uuid.UUID, data: OwnerSeriesCreate, owner: CurrentOwner, session: SessionDep
+) -> OwnerSeriesCreatedOut:
+    return await manual.create_series(session, owner, field_id, data)
 
 
 @owner_router.get("/bookings/{booking_id}", response_model=OwnerBookingOut)
 async def get_company_booking(booking_id: uuid.UUID, owner: CurrentOwner, session: SessionDep) -> OwnerBookingOut:
-    return service.owner_booking_out(await service.get_owned_booking(session, owner, booking_id))
+    return await service.owner_booking_detail(session, await service.get_owned_booking(session, owner, booking_id))
 
 
 @owner_router.patch("/bookings/{booking_id}", response_model=OwnerBookingOut)
 async def update_company_booking(
     booking_id: uuid.UUID, data: OwnerBookingUpdate, owner: CurrentOwner, session: SessionDep
 ) -> OwnerBookingOut:
-    return await service.update_internal_notes(session, owner, booking_id, data.internal_notes)
+    return await service.update_owner_booking(session, owner, booking_id, data)
 
 
 @owner_router.post("/bookings/{booking_id}/cancel", response_model=OwnerBookingOut)
 async def cancel_company_booking(
     booking_id: uuid.UUID, data: OwnerCancelRequest, owner: CurrentOwner, session: SessionDep
 ) -> OwnerBookingOut:
-    return await service.cancel_by_company(session, owner, booking_id, data.reason)
+    return await service.cancel_by_company(session, owner, booking_id, data.reason, data.scope)
 
 
 @owner_router.post("/bookings/{booking_id}/paid", response_model=OwnerBookingOut)
@@ -132,6 +179,11 @@ async def mark_booking_unpaid(booking_id: uuid.UUID, owner: CurrentOwner, sessio
     return await service.mark_paid(session, owner, booking_id, False)
 
 
-@owner_router.get("/companies/{company_id}/dashboard", response_model=DashboardOut)
-async def dashboard(company_id: uuid.UUID, owner: CurrentOwner, session: SessionDep) -> DashboardOut:
-    return await company_dashboard(session, await get_owned_company(session, company_id, owner))
+@owner_router.post("/bookings/{booking_id}/no-show", response_model=OwnerBookingOut)
+async def mark_no_show(booking_id: uuid.UUID, owner: CurrentOwner, session: SessionDep) -> OwnerBookingOut:
+    return await service.mark_no_show(session, owner, booking_id, True)
+
+
+@owner_router.delete("/bookings/{booking_id}/no-show", response_model=OwnerBookingOut)
+async def clear_no_show(booking_id: uuid.UUID, owner: CurrentOwner, session: SessionDep) -> OwnerBookingOut:
+    return await service.mark_no_show(session, owner, booking_id, False)

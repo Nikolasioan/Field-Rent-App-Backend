@@ -13,6 +13,7 @@ from app.modules.companies.router import public_router as companies_router
 from app.modules.favorites.router import router as favorites_router
 from app.modules.fields.router import owner_router as fields_owner_router
 from app.modules.fields.router import public_router as fields_router
+from app.modules.insights.router import owner_router as insights_owner_router
 from app.modules.leagues.router import (
     invites_router,
     join_requests_router,
@@ -60,6 +61,7 @@ for router in (
     fields_owner_router,
     availability_owner_router,
     bookings_owner_router,
+    insights_owner_router,
     reviews_owner_router,
     payments_owner_router,
 ):
