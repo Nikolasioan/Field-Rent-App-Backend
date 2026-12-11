@@ -6,13 +6,13 @@ from typing import Annotated, Self
 from pydantic import Field as PydField
 from pydantic import StringConstraints, field_validator, model_validator
 
-from app.core.schemas import RequestModel, ResponseModel
+from app.core.schemas import ApiDate, RequestModel, ResponseModel, SingleLine
 from app.modules.availability.engine import MIDNIGHT, window_minutes
 
 SlotMinutes = Annotated[int, PydField(ge=15, le=480, multiple_of=5)]
 StepMinutes = Annotated[int, PydField(ge=5, le=480, multiple_of=5)]
 Price = Annotated[int, PydField(ge=0, le=10_000_000)]
-Label = Annotated[str, StringConstraints(max_length=60)]
+Label = Annotated[str, StringConstraints(max_length=60), SingleLine]
 Note = Annotated[str, StringConstraints(max_length=120)]
 
 
@@ -52,8 +52,8 @@ class RuleIn(_WindowMixin):
     slot_minutes: SlotMinutes = 60
     step_minutes: StepMinutes | None = None  # defaults to slot_minutes (back-to-back slots)
     price_cents: Price | None = None  # defaults to the field's base price
-    valid_from: date | None = None
-    valid_until: date | None = None
+    valid_from: ApiDate | None = None
+    valid_until: ApiDate | None = None
     label: Label | None = None
     is_active: bool = True
 
@@ -85,7 +85,7 @@ class RuleOut(ResponseModel):
 
 
 class ExceptionIn(_WindowMixin):
-    date: date
+    date: ApiDate
     is_closed: bool = False
     start_time: time | None = None
     end_time: time | None = None

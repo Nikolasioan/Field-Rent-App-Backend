@@ -1,10 +1,10 @@
 import uuid
-from datetime import date
 
 from fastapi import APIRouter, Depends
 
 from app.api.deps import CurrentOwner, SessionDep
 from app.core.rate_limit import RateLimit
+from app.core.schemas import ApiDate
 from app.modules.companies.service import get_owned_company
 from app.modules.insights.periods import Period
 from app.modules.insights.schemas import InsightsOut, TodayOut
@@ -31,7 +31,7 @@ async def insights(
     owner: CurrentOwner,
     session: SessionDep,
     period: Period = Period.MONTH,
-    date: date | None = None,
+    date: ApiDate | None = None,
     field_id: uuid.UUID | None = None,
 ) -> InsightsOut:
     company = await get_owned_company(session, company_id, owner)

@@ -32,6 +32,7 @@ from app.modules.bookings.schemas import (
     SeriesPreviewOut,
 )
 from app.modules.bookings.service import (
+    check_owner_horizon,
     find_chain,
     insert_booking,
     lock_field,
@@ -110,6 +111,7 @@ async def _plan(
     session: AsyncSession, field: Field, data: OwnerSeriesCreate
 ) -> list[tuple[list[Slot] | None, OccurrenceOut]]:
     tz = ZoneInfo(field.company.timezone)
+    check_owner_horizon(data.start_at, tz)
     now = utcnow()
     plan: list[tuple[list[Slot] | None, OccurrenceOut]] = []
     for start in _weekly_starts(data.start_at, data.weeks, tz):

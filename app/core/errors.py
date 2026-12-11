@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DataError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 logger = logging.getLogger(__name__)
@@ -104,6 +105,16 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
         return JSONResponse(
             _body(code, str(exc.detail)), status_code=exc.status_code, headers=getattr(exc, "headers", None)
+        )
+
+    @app.exception_handler(DataError)
+    async def _data_error(request: Request, exc: DataError) -> JSONResponse:
+        # A value the database can't store (out-of-range number, invalid text). Input validation
+        # catches these first; this is the safety net, so a bad value is never a server error.
+        logger.warning("Rejected value on %s %s: %s", request.method, request.url.path, type(exc.orig).__name__)
+        return JSONResponse(
+            _body("invalid_input", "Some of the values are not valid"),
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
 
     @app.exception_handler(Exception)

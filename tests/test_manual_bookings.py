@@ -228,3 +228,36 @@ async def test_customer_lookup(client: AsyncClient) -> None:
     assert (await client.get(url, headers=h, params={"q": "a"})).status_code == 422
     other = await setup_venue(client)
     assert (await client.get(url, headers=other["h"], params={"q": "nik"})).status_code == 404
+
+
+async def test_a_no_show_can_not_review_the_venue(client: AsyncClient) -> None:
+    from app.core.time import utcnow
+
+    venue = await setup_venue(client)
+    player = await register(client)
+    resp = await client.post(
+        f"{API}/bookings",
+        headers=player["headers"],
+        json={
+            "field_id": venue["field"]["id"],
+            "start_at": local_dt(next_weekday_date(), 18).isoformat(),
+            "payment_method": "on_site",
+        },
+    )
+    booking_id = resp.json()["booking"]["id"]
+    async with SessionFactory() as session, session.begin():  # the game was yesterday
+        await session.execute(
+            update(Booking).values(start_at=utcnow() - timedelta(days=1), end_at=utcnow() - timedelta(hours=23))
+        )
+    assert (await client.post(f"{API}/owner/bookings/{booking_id}/no-show", headers=venue["h"])).status_code == 200
+
+    mine = (await client.get(f"{API}/bookings/{booking_id}", headers=player["headers"])).json()
+    assert mine["can_review"] is False
+    url = f"{API}/companies/{venue['company']['id']}/reviews"
+    assert (await client.get(f"{url}/summary", headers=player["headers"])).json()["can_review"] is False
+    resp = await client.put(f"{url}/mine", headers=player["headers"], json={"rating": 1})
+    assert resp.status_code == 403 and resp.json()["error"]["code"] == "review_requires_booking"
+
+    # The venue takes the no-show back: they did play.
+    assert (await client.delete(f"{API}/owner/bookings/{booking_id}/no-show", headers=venue["h"])).status_code == 200
+    assert (await client.put(f"{url}/mine", headers=player["headers"], json={"rating": 5})).status_code == 200

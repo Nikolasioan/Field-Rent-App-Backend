@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import EmailStr, StringConstraints, field_validator
 
-from app.core.schemas import Name, Phone, RequestModel, ResponseModel
+from app.core.schemas import Name, Phone, RequestModel, ResponseModel, SingleLine
 from app.modules.auth.models import AuthMethod
 from app.modules.users.schemas import Password, UserOut, validate_password_strength
 
@@ -14,7 +14,7 @@ OpaqueToken = Annotated[str, StringConstraints(min_length=20, max_length=200)]
 GoogleIdToken = Annotated[str, StringConstraints(min_length=20, max_length=4096, pattern=r"^[A-Za-z0-9_\-.]+$")]
 FacebookAccessToken = Annotated[str, StringConstraints(min_length=20, max_length=1024, pattern=r"^[A-Za-z0-9_\-|]+$")]
 Code = Annotated[str, StringConstraints(pattern=r"^\d{6}$")]
-DeviceName = Annotated[str, StringConstraints(max_length=100)]
+DeviceName = Annotated[str, StringConstraints(max_length=100), SingleLine]
 # Admin accounts can never be created through the API.
 AccountType = Literal["player", "owner"]
 

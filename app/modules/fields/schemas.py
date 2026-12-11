@@ -4,10 +4,10 @@ from typing import Annotated
 from pydantic import Field as PydField
 from pydantic import StringConstraints
 
-from app.core.schemas import LongText, RequestModel, ResponseModel
+from app.core.schemas import LongText, RequestModel, ResponseModel, SingleLine
 from app.modules.fields.models import Sport, Surface
 
-FieldName = Annotated[str, StringConstraints(min_length=1, max_length=80)]
+FieldName = Annotated[str, StringConstraints(min_length=1, max_length=80), SingleLine]
 PriceCents = Annotated[int, PydField(ge=0, le=10_000_000)]
 
 

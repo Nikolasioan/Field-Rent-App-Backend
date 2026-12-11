@@ -93,14 +93,20 @@ async def resume_payment(session: AsyncSession, booking: Booking) -> PaymentShee
 
 
 async def settle_cancellation(session: AsyncSession, booking: Booking) -> None:
-    """Refund a paid booking in full, or void an unfinished payment."""
+    """Refund what is left of a paid booking, or void an unfinished payment. A booking the venue
+    already refunded in part (from the Stripe dashboard) gets the rest back."""
     payment = await _latest_payment(session, booking.id)
     if payment is None:
         return
     gateway = get_payment_gateway()
-    if payment.state == PaymentState.SUCCEEDED:
+    if payment.state in (PaymentState.SUCCEEDED, PaymentState.PARTIALLY_REFUNDED):
         refundable = payment.amount_cents - payment.refunded_cents
-        await gateway.refund(payment.provider_payment_id, refundable, idempotency_key=f"refund-{payment.id}")
+        if refundable > 0:
+            await gateway.refund(
+                payment.provider_payment_id,
+                refundable,
+                idempotency_key=f"refund-{payment.id}-{payment.refunded_cents}",
+            )
         payment.refunded_cents = payment.amount_cents
         payment.state = PaymentState.REFUNDED
         booking.payment_status = PaymentStatus.REFUNDED

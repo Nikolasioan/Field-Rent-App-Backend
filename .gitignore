@@ -11,3 +11,4 @@ media/
 .env
 .DS_Store
 .idea/
+dump.rdb

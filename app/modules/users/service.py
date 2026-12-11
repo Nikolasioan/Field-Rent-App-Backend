@@ -53,11 +53,14 @@ async def delete_account(session: AsyncSession, user: User, password: str | None
     elif not code:
         raise ValidationFailed("Enter the code we emailed you", code="code_required")
     now = utcnow()
+    # A payment that was never finished (its hold ran out) is not a booking: the app shows it as
+    # expired and offers no way to cancel it, so it must not stand in the way.
     upcoming = await session.scalar(
         select(func.count()).where(
             Booking.user_id == user.id,
-            Booking.status.in_([BookingStatus.CONFIRMED, BookingStatus.PENDING_PAYMENT]),
             Booking.end_at > now,
+            (Booking.status == BookingStatus.CONFIRMED)
+            | ((Booking.status == BookingStatus.PENDING_PAYMENT) & (Booking.hold_expires_at > now)),
         )
     )
     if upcoming:

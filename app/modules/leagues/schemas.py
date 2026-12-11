@@ -1,13 +1,23 @@
 """Request and response bodies of the leagues API."""
 
 import uuid
-from datetime import date, datetime, time
+from datetime import datetime, time
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
 from pydantic import EmailStr, Field, StringConstraints, field_validator, model_validator
 
-from app.core.schemas import LongText, Name, Phone, RequestModel, ResponseModel, ShortText
+from app.core.schemas import (
+    ApiDate,
+    LongText,
+    NaiveOrAwareDatetime,
+    Name,
+    Phone,
+    RequestModel,
+    ResponseModel,
+    ShortText,
+    SingleLine,
+)
 from app.modules.fields.models import Sport
 from app.modules.leagues.models import (
     EventType,
@@ -20,10 +30,10 @@ from app.modules.leagues.models import (
 
 ShortName = Annotated[str, StringConstraints(min_length=1, max_length=4, pattern=r"^[A-Za-z0-9Α-Ωα-ω]+$")]
 HexColor = Annotated[str, StringConstraints(pattern=r"^#[0-9A-Fa-f]{6}$")]
-TeamName = Annotated[str, StringConstraints(min_length=1, max_length=60)]
-Season = Annotated[str, StringConstraints(min_length=1, max_length=40)]
-Position = Annotated[str, StringConstraints(min_length=1, max_length=30)]
-Location = Annotated[str, StringConstraints(min_length=1, max_length=120)]
+TeamName = Annotated[str, StringConstraints(min_length=1, max_length=60), SingleLine]
+Season = Annotated[str, StringConstraints(min_length=1, max_length=40), SingleLine]
+Position = Annotated[str, StringConstraints(min_length=1, max_length=30), SingleLine]
+Location = Annotated[str, StringConstraints(min_length=1, max_length=120), SingleLine]
 Score = Annotated[int, Field(ge=0, le=999)]
 
 
@@ -137,7 +147,7 @@ class LeagueOut(LeagueSummaryOut):
 
 
 class ScheduleIn(RequestModel):
-    start_date: date | None = None
+    start_date: ApiDate | None = None
     days_between_rounds: int = Field(7, ge=1, le=60)
     kickoff_time: time | None = None
     shuffle: bool = False  # random draw instead of seed order
@@ -269,13 +279,13 @@ class MatchCreate(RequestModel):
     away_team_id: uuid.UUID
     round: int = Field(1, ge=1, le=200)
     knockout: bool = False  # must produce a winner (no draws), not counted in the table
-    scheduled_at: datetime | None = None
+    scheduled_at: NaiveOrAwareDatetime | None = None
     field_id: uuid.UUID | None = None
     location: Location | None = None
 
 
 class MatchUpdate(RequestModel):
-    scheduled_at: datetime | None = None
+    scheduled_at: NaiveOrAwareDatetime | None = None
     field_id: uuid.UUID | None = None
     location: Location | None = None
     status: Literal[MatchStatus.SCHEDULED, MatchStatus.POSTPONED, MatchStatus.CANCELLED] | None = None

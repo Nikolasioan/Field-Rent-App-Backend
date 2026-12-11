@@ -111,13 +111,22 @@ async def resolve_slots(
             raise ValidationFailed("This slot is in the past", code="slot_in_past")
         if local_day > datetime.now(tz).date() + timedelta(days=settings.booking_max_days_ahead):
             raise ValidationFailed("This date is too far in the future", code="date_out_of_range")
-    elif start_at + timedelta(days=1) < now:
-        raise ValidationFailed("This slot is in the past", code="slot_in_past")
+    else:
+        if start_at + timedelta(days=1) < now:
+            raise ValidationFailed("This slot is in the past", code="slot_in_past")
+        check_owner_horizon(start_at, tz)
 
     chain = await find_chain(session, field, start_at, slot_count)
     if chain is None:
         raise ValidationFailed("The selected time is not offered for this field", code="slot_not_offered")
     return chain
+
+
+def check_owner_horizon(start_at: datetime, tz: ZoneInfo) -> None:
+    """Venues may enter bookings further ahead than players can book (regular teams), not years ahead."""
+    horizon = get_settings().owner_booking_max_days_ahead
+    if start_at.astimezone(tz).date() > datetime.now(tz).date() + timedelta(days=horizon):
+        raise ValidationFailed("This date is too far in the future", code="date_out_of_range")
 
 
 async def find_chain(session: AsyncSession, field: Field, start_at: datetime, slot_count: int) -> list[Slot] | None:
@@ -170,6 +179,9 @@ async def create_booking(
     from app.modules.payments import service as payments
     from app.modules.promotions.service import price_booking
 
+    # One booking at a time per person: a retried request finds the booking its first attempt made
+    # (same Idempotency-Key), and bursts of requests can't slip past the per-person limits below.
+    await session.execute(select(User.id).where(User.id == user.id).with_for_update())
     if idempotency_key:
         existing = await session.scalar(
             _with_relations(
@@ -602,6 +614,7 @@ def _base_out(booking: Booking) -> dict[str, object]:
         and (booking.status == BookingStatus.PENDING_PAYMENT or now <= deadline)
         and booking.start_at > now,
         "can_review": booking.status == BookingStatus.CONFIRMED
+        and not booking.no_show
         and booking.end_at <= now
         and booking.user_id is not None,
         "cancelled_at": booking.cancelled_at,
