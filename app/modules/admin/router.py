@@ -8,6 +8,7 @@ from app.modules.admin.auth.router import router as auth_router
 from app.modules.admin.bookings.router import router as bookings_router
 from app.modules.admin.dashboard.router import router as dashboard_router
 from app.modules.admin.deps import admin_gate
+from app.modules.admin.growth.router import router as growth_router
 from app.modules.admin.leagues.router import router as leagues_router
 from app.modules.admin.reviews.router import router as reviews_router
 from app.modules.admin.team.router import router as team_router
@@ -20,6 +21,7 @@ for router in (
     auth_router,
     account_router,
     dashboard_router,
+    growth_router,
     users_router,
     venues_router,
     bookings_router,

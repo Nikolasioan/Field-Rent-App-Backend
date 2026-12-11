@@ -13,7 +13,7 @@ from sqlalchemy import Date, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.time import utcnow
+from app.core.time import PLATFORM_TZ, utcnow
 from app.modules.admin.dashboard.schemas import (
     AttentionBlock,
     BookingsBlock,
@@ -33,7 +33,6 @@ from app.modules.payments.models import Payment, PaymentState
 from app.modules.reviews.models import Review
 from app.modules.users.models import User, UserRole
 
-PLATFORM_TZ = "Europe/Athens"
 CHARGED_STATES = (PaymentState.SUCCEEDED, PaymentState.PARTIALLY_REFUNDED, PaymentState.REFUNDED)
 
 

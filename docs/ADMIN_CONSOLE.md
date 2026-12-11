@@ -84,3 +84,27 @@ serves the console and forwards `/api/` here), so the API never needs CORS.
 - **Remove a review or a reply**: the venue's rating is recalculated, the author (or owner) is emailed, and the
   removed text is kept in the audit log.
 - **Remove a league**: deleted with its teams and matches; its coordinators are emailed.
+
+## Growth statistics
+
+`GET /api/v1/admin/growth?days=7..366` powers the console's Growth page. Days are calendar days in
+Europe/Athens.
+
+| Number | Meaning |
+| --- | --- |
+| Today / yesterday | Sign-ups, active users, returning users (active, signed up on an earlier day), confirmed bookings and their value, people who booked for the first time. |
+| Daily / weekly / monthly active users | Distinct people who used the app today, in the last 7 and the last 30 days. |
+| Stickiness | Average daily active users over 30 days ÷ monthly active users. |
+| New vs returning per day | Sign-ups that day, and people who came back that day. |
+| First-week activation | Of the players who signed up in the period and have had 7 days since, the share who booked within those 7 days. |
+| Sign-up methods | Email, Google or Facebook, for accounts created in the period. |
+| Retention | For each of the last 8 sign-up weeks (Monday to Sunday), the share of those people who used the app in each later week. |
+| Repeat bookers | People with 2+ confirmed app bookings in the period, and those who had also booked before it. |
+| Cancellations and no-shows | Who cancelled (player, venue, SportSpot), and no-shows among bookings that have started. |
+| Busiest hours | Confirmed bookings by weekday and start hour. |
+| Cities | Live venues, bookings and booked value per city. |
+
+**How "active" is measured.** Every signed-in request marks the person active for the day
+(`app/modules/users/activity.py`). It writes at most once per person per day, and stores only the
+day (`user_activity_days`), never what they did. Rows go when the account is deleted. The migration
+fills in past days from account creation, last sign-in and session refreshes still on record.

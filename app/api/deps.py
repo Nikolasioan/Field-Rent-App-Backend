@@ -13,6 +13,7 @@ from app.core.errors import Forbidden, Unauthorized
 from app.core.schemas import PageParams
 from app.core.security import decode_access_token
 from app.modules.auth.models import RefreshToken
+from app.modules.users.activity import mark_active
 from app.modules.users.models import User, UserRole
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
@@ -49,6 +50,7 @@ async def _resolve_user(
             raise Unauthorized("Invalid or expired token", code="invalid_token")
     request.state.user_id = str(user.id)
     request.state.session_id = claims.session_id
+    await mark_active(session, user)
     return user
 
 
