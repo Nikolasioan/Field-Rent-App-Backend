@@ -13,7 +13,7 @@ from app.modules.companies.models import Company
 from app.modules.notifications import events as push_events
 from app.modules.reviews.models import Review
 from app.modules.reviews.schemas import ReviewIn, ReviewOut, ReviewSort, ReviewSummaryOut
-from app.modules.users.models import User, UserRole
+from app.modules.users.models import User
 
 
 def display_name(full_name: str) -> str:
@@ -133,8 +133,7 @@ async def reply(session: AsyncSession, review_id: uuid.UUID, owner: User, text: 
         .join(Company, Company.id == Review.company_id)
         .where(Review.id == review_id)
     )
-    if owner.role != UserRole.ADMIN:
-        stmt = stmt.where(Company.owner_id == owner.id)
+    stmt = stmt.where(Company.owner_id == owner.id)
     row = (await session.execute(stmt)).first()
     if row is None:
         raise NotFound("Review not found")

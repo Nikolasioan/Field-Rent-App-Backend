@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter
 
+from app.modules.admin.router import admin_router
 from app.modules.auth.router import account_router
 from app.modules.auth.router import router as auth_router
 from app.modules.availability.router import owner_router as availability_owner_router
@@ -70,3 +71,6 @@ for router in (
     payments_owner_router,
 ):
     api_router.include_router(router)
+
+# Admin console API: its own accounts and cookie sessions; app tokens never work here.
+api_router.include_router(admin_router)

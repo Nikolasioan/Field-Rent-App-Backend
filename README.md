@@ -123,6 +123,15 @@ manage their fields, opening hours and bookings in the same app.
   their account, once someone else is main too; if an account disappears another way, the
   longest-serving coordinator is invited to take over.
 
+**Admin console** (separate web app: [Field-Rent-App-Admin-Web-Page](https://github.com/Nikolasioan/Field-Rent-App-Admin-Web-Page))
+- Its own admin accounts with two-step sign-in (password + authenticator app, recovery codes), short cookie
+  sessions, lockout, an optional IP allowlist and a fresh code for sensitive actions. Roles: super admin,
+  support, read-only.
+- Dashboard of platform numbers; users (suspend, reinstate, sign out everywhere); venues (a "to check" queue,
+  suspend with optional cancel-and-refund, reinstate); bookings and payments (cancel, full or partial refunds);
+  review and reply removal; leagues (remove); admins (invite, roles, deactivate, reset sign-in).
+- An append-only audit log of every admin action and sign-in. See [docs/ADMIN_CONSOLE.md](docs/ADMIN_CONSOLE.md).
+
 ## Repository layout
 
 ```
@@ -130,12 +139,15 @@ manage their fields, opening hours and bookings in the same app.
   app/core/                  config, database, security, rate limiting, middleware, email, errors
   app/db/                    declarative base, naming conventions, model registry
   app/modules/<feature>/     models.py · schemas.py · service.py · router.py per feature
+  app/modules/admin/         admin console API: security/, auth/, account/, team/, dashboard/, users/,
+                             venues/, bookings/, reviews/, leagues/, audit_log/ (one folder per area)
                              (auth, users, companies, fields, availability, bookings, payments,
                              reviews, favorites, leagues)
   app/modules/leagues/rules/ one rules class per sport: result validation, table points, tie-breakers
   app/modules/leagues/       scheduling.py (fixture formats), standings.py, statistics.py
   alembic/                   migrations
   scripts/seed.py            demo data
+  scripts/create_admin.py    the first admin console account (prints a one-time setup link)
   tests/                     pytest suite (real PostgreSQL)
 android/
   app/src/main/java/com/sportspot/app/
@@ -264,9 +276,9 @@ The API assumes every request may be hand-crafted (curl, scripts), not sent by t
 - **HTTP hardening**: strict security headers, request body size limit, trusted hosts, no CORS (the
   only client is the native app), API docs disabled in production, uniform error format without
   stack traces, non-root Docker image.
+- **Admin console**: separate admin accounts and cookie sessions, two-step sign-in, lockout, CSRF and origin
+  checks, step-up codes for sensitive actions, optional IP allowlist, append-only audit log. App tokens never
+  reach admin routes. See [docs/ADMIN_CONSOLE.md](docs/ADMIN_CONSOLE.md).
 - **App**: tokens encrypted with an Android Keystore AES-GCM key, HTTPS only in release builds,
   no cleartext traffic, backups exclude the session, R8 minification for release.
 
-## Possible next steps
-
-- An admin web console for support and moderation.

@@ -120,6 +120,28 @@ class Settings(BaseSettings):
     android_app_link_fingerprints: list[str] = Field(default_factory=list)
     play_integrity_max_age_seconds: int = 120
 
+    # --- Admin console -------------------------------------------------------------------------------
+    # The admin web console (its own site, e.g. https://admin.sportspot.app) reaches the API under
+    # {API_PREFIX}/admin through a reverse proxy on the same origin, with its own accounts, two-step
+    # sign-in and cookie sessions. App tokens never work there, and admin sessions never work in the app.
+    admin_enabled: bool = True
+    # Where the console is served. Unsafe requests must come from this origin, and invitation links
+    # point to it.
+    admin_origin: str = "http://localhost:5173"
+    # Only these addresses (or CIDR ranges) may reach the admin API; everyone else gets 404.
+    # Empty: no restriction. JSON list, e.g. ["203.0.113.7", "10.0.0.0/8"].
+    admin_ip_allowlist: list[str] = Field(default_factory=list)
+    admin_session_idle_minutes: int = 30
+    admin_session_max_hours: int = 12
+    # Refunds, suspensions and managing admins need an authenticator code entered within this time.
+    admin_step_up_minutes: int = 5
+    admin_setup_link_hours: int = 72  # invitations and sign-in resets
+    admin_max_failed_attempts: int = 5  # wrong passwords or codes in a row before the account locks
+    admin_lockout_minutes: int = 15
+    # Encrypts the admins' authenticator secrets at rest. Keep it separate from JWT_SECRET, so a
+    # leaked token key doesn't also reveal them. Required in production.
+    admin_secret_key: SecretStr | None = None
+
     @field_validator("play_integrity_mode")
     @classmethod
     def _check_integrity_mode(cls, v: str) -> str:
@@ -147,6 +169,12 @@ class Settings(BaseSettings):
                 raise ValueError("RATE_LIMITS_ENABLED can't be turned off in production")
             if self.email_provider in ("console", "memory") or (not self.email_provider and not self.smtp_host):
                 raise ValueError("A real email provider (SMTP_HOST) is required in production")
+            if self.admin_enabled:
+                key = self.admin_secret_key.get_secret_value() if self.admin_secret_key else ""
+                if len(key) < 32 or key == secret:
+                    raise ValueError("ADMIN_SECRET_KEY must be a strong random value, different from JWT_SECRET")
+                if not self.admin_origin.startswith("https://"):
+                    raise ValueError("ADMIN_ORIGIN must be an https:// address in production")
             if self.play_integrity_mode != "off" and not self.google_service_account_configured:
                 raise ValueError("PLAY_INTEGRITY_MODE needs a Google service account to decode tokens")
         return self
@@ -154,6 +182,11 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment == Environment.PRODUCTION
+
+    @property
+    def admin_cookie_secure(self) -> bool:
+        """Secure, __Host- prefixed cookies whenever the console is served over HTTPS."""
+        return self.admin_origin.startswith("https://")
 
     @property
     def google_enabled(self) -> bool:

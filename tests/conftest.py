@@ -228,3 +228,6 @@ async def setup_venue(client: AsyncClient, *, online: bool = False, price: int =
     )
     assert resp.status_code == 201, resp.text
     return {"owner": owner, "company": company, "field": field, "h": h}
+
+
+from tests.admin_support import clock  # noqa: E402, F401  (admin console tests: controllable authenticator clock)

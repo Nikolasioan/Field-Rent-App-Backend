@@ -145,3 +145,6 @@ class OwnerCompanyOut(CompanyDetailOut):
     allow_online_payment: bool
     stripe_account_connected: bool
     stripe_charges_enabled: bool
+    # Suspended by SportSpot: hidden from players until reinstated; the owner can't show it meanwhile.
+    is_suspended: bool = False
+    suspension_reason: str | None = None

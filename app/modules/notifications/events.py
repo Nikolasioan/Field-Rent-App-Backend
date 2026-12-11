@@ -111,7 +111,9 @@ async def booking_cancelled(session: AsyncSession, booking: "Booking") -> None:
         "reason": booking.cancellation_reason,
         "refunded": booking.payment_status == "refunded",
     }
-    if booking.cancelled_by == CancelledBy.COMPANY and booking.user_id is not None:
+    if booking.cancelled_by == CancelledBy.SYSTEM:
+        data["by_platform"] = True
+    if booking.cancelled_by in (CancelledBy.COMPANY, CancelledBy.SYSTEM) and booking.user_id is not None:
         await notify(session, booking.user_id, T.BOOKING_CANCELLED, data, ref=ref, dedup_key=f"cancelled:{booking.id}")
     elif booking.cancelled_by == CancelledBy.PLAYER and await announced(
         session, T.VENUE_NEW_BOOKING, "booking_id", booking_id, owner_id

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
-from app.core.errors import NotFound, ValidationFailed
+from app.core.errors import Forbidden, NotFound, ValidationFailed
 from app.core.schemas import Page, PageParams
 from app.modules.availability.models import AvailabilityRule
 from app.modules.companies.geo import distance_km, within_radius
@@ -30,7 +30,7 @@ from app.modules.promotions.service import headline, live_deal_exists, public_de
 from app.modules.recommendations.activity import record_view
 from app.modules.recommendations.profile import build_profile
 from app.modules.recommendations.ranking import Origin, Ranking
-from app.modules.users.models import User, UserRole
+from app.modules.users.models import User
 
 
 class CompanySort(StrEnum):
@@ -183,8 +183,7 @@ async def get_owned_company(
 ) -> Company:
     """Load a company the user manages. Returns 404 (not 403) so ids of others' companies can't be probed."""
     stmt = select(Company).where(Company.id == company_id)
-    if owner.role != UserRole.ADMIN:
-        stmt = stmt.where(Company.owner_id == owner.id)
+    stmt = stmt.where(Company.owner_id == owner.id)
     if for_update:
         stmt = stmt.with_for_update()
     company = await session.scalar(stmt)
@@ -235,6 +234,12 @@ async def update_company(
 ) -> OwnerCompanyOut:
     company = await get_owned_company(session, company_id, owner, for_update=True)
     changes = data.model_dump(exclude_unset=True, exclude=_CLOSURE_OPTIONS)
+    if changes.get("is_active") is True and company.is_suspended:
+        raise Forbidden(
+            "SportSpot suspended this venue, so it can't be shown to players. "
+            "Reply to our email if you have questions.",
+            code="venue_suspended",
+        )
     closing = changes.get("is_active") is False and company.is_active
     if "website" in changes:
         changes["website"] = str(data.website) if data.website else None
@@ -356,5 +361,7 @@ def _detail[T: CompanyDetailOut](
             "allow_online_payment": company.allow_online_payment,
             "stripe_account_connected": company.stripe_account_id is not None,
             "stripe_charges_enabled": company.stripe_charges_enabled,
+            "is_suspended": company.is_suspended,
+            "suspension_reason": company.suspension_reason,
         }
     return model.model_validate(data)
