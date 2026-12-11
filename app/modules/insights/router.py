@@ -32,7 +32,10 @@ async def insights(
     session: SessionDep,
     period: Period = Period.MONTH,
     date: ApiDate | None = None,
+    end: ApiDate | None = None,
     field_id: uuid.UUID | None = None,
 ) -> InsightsOut:
+    """`date` picks the period around it; for `period=custom` it's the first day and `end` the last
+    (both included, at most a year)."""
     company = await get_owned_company(session, company_id, owner)
-    return await company_insights(session, company, period, date, field_id)
+    return await company_insights(session, company, period, date, field_id, last=end)

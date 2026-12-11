@@ -29,7 +29,16 @@ from app.modules.bookings.models import Booking, BookingSource, BookingStatus, C
 from app.modules.companies.models import Company
 from app.modules.fields.models import Field
 from app.modules.insights.occupancy import Interval, clipped_minutes, hour_grid, offered_intervals
-from app.modules.insights.periods import DayRange, Period, buckets, granularity, period_range, previous_range
+from app.modules.insights.periods import (
+    MAX_CUSTOM_DAYS,
+    DayRange,
+    Period,
+    buckets,
+    custom_range,
+    granularity,
+    period_range,
+    previous_range,
+)
 from app.modules.insights.schemas import (
     BucketOut,
     ChannelOut,
@@ -334,17 +343,39 @@ async def _reviews(session: AsyncSession, company: Company, start: datetime, end
     )
 
 
+def _requested_range(period: Period, anchor: date | None, last: date | None, today: date) -> DayRange:
+    """The days asked for: the calendar period around `anchor` (today by default), or for a custom
+    period the days from `anchor` to `last`, both included."""
+    latest = today + timedelta(days=MAX_DAYS_AHEAD)
+    if period != Period.CUSTOM:
+        if last is not None:
+            raise ValidationFailed("An end date is only for a custom period", code="end_not_allowed")
+        anchor = anchor or today
+        if not EARLIEST <= anchor <= latest:
+            raise ValidationFailed("Pick a date closer to today", code="date_out_of_range")
+        return period_range(period, anchor)
+    if anchor is None or last is None:
+        raise ValidationFailed("Pick the first and last day", code="custom_range_required")
+    if last < anchor:
+        raise ValidationFailed("The last day is before the first", code="custom_range_reversed")
+    if anchor < EARLIEST or last > latest:
+        raise ValidationFailed("Pick a date closer to today", code="date_out_of_range")
+    if (last - anchor).days + 1 > MAX_CUSTOM_DAYS:
+        raise ValidationFailed(f"Pick at most {MAX_CUSTOM_DAYS} days", code="custom_range_too_long")
+    return custom_range(anchor, last)
+
+
 async def company_insights(
-    session: AsyncSession, company: Company, period: Period, anchor: date | None, field_id: uuid.UUID | None
+    session: AsyncSession,
+    company: Company,
+    period: Period,
+    anchor: date | None,
+    field_id: uuid.UUID | None,
+    last: date | None = None,
 ) -> InsightsOut:
     tz = ZoneInfo(company.timezone)
     now = utcnow()
-    today = now.astimezone(tz).date()
-    anchor = anchor or today
-    if not EARLIEST <= anchor <= today + timedelta(days=MAX_DAYS_AHEAD):
-        raise ValidationFailed("Pick a date closer to today", code="date_out_of_range")
-
-    current = period_range(period, anchor)
+    current = _requested_range(period, anchor, last, now.astimezone(tz).date())
     previous = previous_range(period, current)
     start, end = current.to_utc(tz)
     prev_start, prev_end = previous.to_utc(tz)
@@ -372,7 +403,7 @@ async def company_insights(
         timezone=company.timezone,
         currency=get_settings().currency,
         field_id=field_id,
-        granularity=granularity(period),
+        granularity=granularity(period, current),
         summary=_summary(played, before, upcoming),
         payments=_payments(played.confirmed),
         channels=_channels(played.confirmed),
