@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import app.db.models  # noqa: F401  (registers every table, for foreign keys like companies → admin_accounts)
 from app.core.config import get_settings
 from app.core.database import SessionFactory
 from app.core.security import hash_password
