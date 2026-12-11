@@ -119,6 +119,75 @@ async def test_insights_for_one_field_and_longer_periods(client: AsyncClient) ->
     assert current["period"] == "month" and current["is_current"] is True
 
 
+async def test_custom_range(client: AsyncClient) -> None:
+    venue = await _played_week(client)
+    cid, h, day = venue["company"]["id"], venue["h"], venue["day"]
+    url = f"{API}/owner/companies/{cid}/insights"
+    first, last = day - timedelta(days=2), day + timedelta(days=4)
+    resp = await client.get(
+        url, headers=h, params={"period": "custom", "date": first.isoformat(), "end": last.isoformat()}
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["period"] == "custom" and data["granularity"] == "day"
+    assert data["start"] == first.isoformat() and data["end"] == (last + timedelta(days=1)).isoformat()
+    # Compared with the same number of days just before
+    assert data["previous_start"] == (first - timedelta(days=7)).isoformat()
+    assert data["previous_end"] == first.isoformat()
+    assert len(data["series"]) == 7 and data["summary"]["bookings"]["value"] == 3
+    assert data["summary"]["revenue_cents"]["value"] == 8000
+
+    # The days right after see those bookings as the previous stretch
+    after = await client.get(
+        url,
+        headers=h,
+        params={
+            "period": "custom",
+            "date": (last + timedelta(days=1)).isoformat(),
+            "end": (last + timedelta(days=7)).isoformat(),
+        },
+    )
+    assert after.json()["summary"]["revenue_cents"]["previous"] == 8000
+
+    # One day is a range too; longer ranges get weekly, then monthly bars
+    one = await client.get(url, headers=h, params={"period": "custom", "date": day.isoformat(), "end": day.isoformat()})
+    assert one.status_code == 200 and len(one.json()["series"]) == 1
+    weeks = await client.get(
+        url,
+        headers=h,
+        params={"period": "custom", "date": first.isoformat(), "end": (first + timedelta(days=89)).isoformat()},
+    )
+    assert weeks.json()["granularity"] == "week"
+    months = await client.get(
+        url,
+        headers=h,
+        params={"period": "custom", "date": first.isoformat(), "end": (first + timedelta(days=365)).isoformat()},
+    )
+    assert months.json()["granularity"] == "month"
+    assert sum(b["bookings"] for b in months.json()["series"]) == 3
+
+
+async def test_custom_range_is_checked(client: AsyncClient) -> None:
+    venue = await setup_venue(client)
+    url = f"{API}/owner/companies/{venue['company']['id']}/insights"
+    today = datetime.now(TZ).date()
+
+    async def code(**params: str) -> str:
+        resp = await client.get(url, headers=venue["h"], params=params)
+        assert resp.status_code == 422, resp.text
+        return str(resp.json()["error"]["code"])
+
+    assert await code(period="custom") == "custom_range_required"
+    assert await code(period="custom", date=today.isoformat()) == "custom_range_required"
+    assert await code(period="custom", date=today.isoformat(), end=(today - timedelta(days=1)).isoformat()) == (
+        "custom_range_reversed"
+    )
+    too_long = (today + timedelta(days=366)).isoformat()
+    assert await code(period="custom", date=today.isoformat(), end=too_long) == "custom_range_too_long"
+    assert await code(period="custom", date="2010-01-01", end="2010-01-05") == "date_out_of_range"
+    assert await code(period="month", end=today.isoformat()) == "end_not_allowed"
+
+
 async def test_today_summary(client: AsyncClient) -> None:
     venue = await _played_week(client)
     cid, h, fid = venue["company"]["id"], venue["h"], venue["field"]["id"]
@@ -192,3 +261,12 @@ def test_periods() -> None:
     quarter_weeks = periods.buckets(Period.QUARTER, periods.period_range(Period.QUARTER, d))
     assert quarter_weeks[0].start == date(2026, 10, 1) and quarter_weeks[-1].end == date(2027, 1, 1)
     assert all((b.end - b.start).days <= 7 for b in quarter_weeks)
+    custom = periods.custom_range(date(2026, 10, 1), date(2026, 12, 10))
+    assert periods.previous_range(Period.CUSTOM, custom) == periods.DayRange(date(2026, 7, 22), date(2026, 10, 1))
+    assert periods.granularity(Period.CUSTOM, custom) == periods.Granularity.WEEK
+    custom_weeks = periods.buckets(Period.CUSTOM, custom)
+    assert custom_weeks[0] == periods.DayRange(date(2026, 10, 1), date(2026, 10, 5))  # Thursday to Monday
+    assert custom_weeks[-1] == periods.DayRange(date(2026, 12, 7), date(2026, 12, 11))
+    year = periods.custom_range(date(2026, 3, 15), date(2027, 3, 14))
+    months = periods.buckets(Period.CUSTOM, year)
+    assert len(months) == 13 and months[0].end == date(2026, 4, 1) and months[-1].end == year.end
