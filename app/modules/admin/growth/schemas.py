@@ -67,7 +67,7 @@ class Health(ResponseModel):
     cancelled_by_platform: int
     cancellation_percent: int
     no_show_percent: int  # of confirmed bookings that have already started
-    venues_with_bookings: int
+    venues_with_bookings: int  # live venues with a confirmed booking made in the period
     live_venues: int
 
 

@@ -253,12 +253,16 @@ async def _health(session: AsyncSession, first: date, today: date) -> Health:
                 func.count().filter(Booking.status == BookingStatus.CANCELLED),
                 func.count().filter(CONFIRMED, started),
                 func.count().filter(CONFIRMED, started, Booking.no_show.is_(True)),
-                func.count(distinct(Booking.company_id)).filter(CONFIRMED),
             ).where(COUNTED, booked_on >= first, booked_on <= today)
         )
     ).one()
-    live = await session.scalar(
-        select(func.count()).select_from(Company).where(Company.is_active.is_(True), Company.suspended_at.is_(None))
+    is_live = and_(Company.is_active.is_(True), Company.suspended_at.is_(None))
+    live = await session.scalar(select(func.count()).select_from(Company).where(is_live))
+    # Only venues that are live now, so it reads as "x of the y live venues".
+    booked_live = await session.scalar(
+        select(func.count(distinct(Booking.company_id)))
+        .join(Company, Company.id == Booking.company_id)
+        .where(CONFIRMED, is_live, booked_on >= first, booked_on <= today)
     )
     return Health(
         bookings=row[0],
@@ -267,7 +271,7 @@ async def _health(session: AsyncSession, first: date, today: date) -> Health:
         cancelled_by_platform=row[3],
         cancellation_percent=percent(row[4], row[0]),
         no_show_percent=percent(row[6], row[5]),
-        venues_with_bookings=row[7],
+        venues_with_bookings=booked_live or 0,
         live_venues=live or 0,
     )
 
