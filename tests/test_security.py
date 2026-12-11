@@ -51,6 +51,8 @@ def test_production_refuses_to_run_without_rate_limits() -> None:
         "email_provider": "smtp",
         "smtp_host": "smtp.example.com",
         "redis_url": "redis://redis:6379/0",
+        "admin_secret_key": "y" * 48,
+        "admin_origin": "https://admin.example.com",
     }
     Settings(_env_file=None, **production)  # a valid production configuration
     with pytest.raises(ValidationError, match="RATE_LIMITS_ENABLED"):

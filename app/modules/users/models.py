@@ -12,6 +12,8 @@ from app.modules.auth.models import SocialIdentity
 class UserRole(StrEnum):
     PLAYER = "player"
     OWNER = "owner"  # manages one or more companies
+    # Legacy value, kept so the database enum stays valid. It grants nothing: platform administration
+    # happens only in the admin console, with its own accounts (app.modules.admin).
     ADMIN = "admin"
 
 
@@ -40,6 +42,9 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     terms_version: Mapped[str | None] = mapped_column(String(32))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set by an admin: the account can't sign in until reinstated (is_active is false meanwhile).
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suspension_reason: Mapped[str | None] = mapped_column(String(500))
 
     # Always loaded with the user: small, and needed to describe the account's sign-in methods.
     identities: Mapped[list[SocialIdentity]] = relationship(
@@ -48,7 +53,7 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     @property
     def is_owner(self) -> bool:
-        return self.role in (UserRole.OWNER, UserRole.ADMIN)
+        return self.role == UserRole.OWNER
 
     @property
     def email_verified(self) -> bool:

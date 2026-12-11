@@ -75,14 +75,23 @@ def _booking_confirmed(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[st
 def _booking_cancelled(d: dict[str, Any], lc: Locale, now: datetime) -> tuple[str, str]:
     at = when(d["start"], d["tz"], lc, now)
     reason = d.get("reason")
+    by_platform = bool(d.get("by_platform"))
     if lc == "el":
-        body = f"Το {d['venue']} ακύρωσε την κράτησή σου ({d['field']}, {at})."
+        body = (
+            f"Η υποστήριξη του SportSpot ακύρωσε την κράτησή σου στο {d['venue']} ({d['field']}, {at})."
+            if by_platform
+            else f"Το {d['venue']} ακύρωσε την κράτησή σου ({d['field']}, {at})."
+        )
         if reason:
             body += f" Λόγος: {reason}."
         if d.get("refunded"):
             body += " Τα χρήματα επιστρέφονται στην κάρτα σου."
         return "Η κράτησή σου ακυρώθηκε", body
-    body = f"{d['venue']} cancelled your booking ({d['field']}, {at})."
+    body = (
+        f"SportSpot support cancelled your booking at {d['venue']} ({d['field']}, {at})."
+        if by_platform
+        else f"{d['venue']} cancelled your booking ({d['field']}, {at})."
+    )
     if reason:
         body += f" Reason: {reason}."
     if d.get("refunded"):

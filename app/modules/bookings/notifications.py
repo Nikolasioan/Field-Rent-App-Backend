@@ -82,7 +82,25 @@ async def booking_cancelled_emails(session: AsyncSession, booking_id: uuid.UUID,
     refund = (
         "\nYour payment will be refunded to your card within 5–10 days." if booking.payment_status == "refunded" else ""
     )
-    if booking.cancelled_by == CancelledBy.COMPANY:
+    if booking.cancelled_by == CancelledBy.SYSTEM:
+        # SportSpot support cancelled it (admin console): both sides hear it from us.
+        queue_email(
+            session,
+            booking.customer_email,
+            f"Booking cancelled · {booking.reference}",
+            f"Hi {booking.customer_name},\n\nSportSpot support cancelled your booking at {booking.company.name} "
+            f"({booking.field.name}, {_when(booking)}).{reason}{refund}\n\n"
+            "If you have questions, reply to this email.\n",
+        )
+        if owner is not None:
+            queue_email(
+                session,
+                booking.company.email or owner.email,
+                f"Booking cancelled by SportSpot · {booking.field.name} · {_when(booking)}",
+                f"SportSpot support cancelled booking {booking.reference} of {booking.customer_name} "
+                f"({booking.field.name}, {_when(booking)}).{reason}\nThe slot is available again.",
+            )
+    elif booking.cancelled_by == CancelledBy.COMPANY:
         queue_email(
             session,
             booking.customer_email,

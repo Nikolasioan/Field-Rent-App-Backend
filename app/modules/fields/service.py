@@ -10,7 +10,7 @@ from app.modules.companies.models import Company
 from app.modules.fields.models import Field, FieldPhoto
 from app.modules.fields.schemas import FieldCreate, FieldOut, FieldPhotoOut, FieldUpdate
 from app.modules.media.storage import delete_image, media_url
-from app.modules.users.models import User, UserRole
+from app.modules.users.models import User
 
 MAX_FIELDS_PER_COMPANY = 50
 MAX_PHOTOS_PER_FIELD = 10
@@ -56,8 +56,7 @@ async def get_owned_field(
         .where(Field.id == field_id)
         .options(selectinload(Field.company))
     )
-    if owner.role != UserRole.ADMIN:
-        stmt = stmt.where(Company.owner_id == owner.id)
+    stmt = stmt.where(Company.owner_id == owner.id)
     if for_update:
         stmt = stmt.with_for_update(of=Field)
     field = await session.scalar(stmt)

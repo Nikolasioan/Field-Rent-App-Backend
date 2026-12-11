@@ -1,6 +1,7 @@
 """Import every model so SQLAlchemy's metadata (and Alembic autogenerate) sees all tables."""
 
 from app.db.base import Base
+from app.modules.admin.models import AdminAccount, AdminAuditLog, AdminLoginChallenge, AdminSession
 from app.modules.auth.models import OneTimeCode, RefreshToken, SocialIdentity
 from app.modules.availability.models import AvailabilityException, AvailabilityRule
 from app.modules.bookings.models import Booking
@@ -28,6 +29,10 @@ from app.modules.reviews.models import Review
 from app.modules.users.models import User
 
 __all__ = [
+    "AdminAccount",
+    "AdminAuditLog",
+    "AdminLoginChallenge",
+    "AdminSession",
     "AvailabilityException",
     "AvailabilityRule",
     "Base",

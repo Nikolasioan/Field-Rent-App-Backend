@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.errors import Conflict, TooManyRequests, Unauthorized, ValidationFailed
+from app.core.errors import Conflict, Forbidden, TooManyRequests, Unauthorized, ValidationFailed
 from app.core.security import (
     create_access_token,
     generate_opaque_token,
@@ -87,6 +87,8 @@ async def login(
     # verify_password runs even for unknown emails and password-less accounts (dummy hash),
     # so response times don't reveal which emails are registered or how they sign in.
     valid = verify_password(password, user.password_hash if user else None)
+    if user is not None and valid:
+        _check_not_suspended(user)  # only after the right password: it reveals the account exists
     if not user or not valid or not user.is_active or user.password_hash is None:
         raise Unauthorized("Incorrect email or password", code="invalid_credentials")
     if password_needs_rehash(user.password_hash):
@@ -129,6 +131,8 @@ async def social_sign_in(
     now = utcnow()
     if identity is not None:
         user = await session.get(User, identity.user_id)
+        if user is not None:
+            _check_not_suspended(user)
         if user is None or not user.is_active:
             raise Unauthorized("This account is no longer active", code="account_inactive")
         identity.last_used_at = now
@@ -147,6 +151,7 @@ async def social_sign_in(
 
     existing = await get_user_by_email(session, profile.email)
     if existing is not None:
+        _check_not_suspended(existing)
         if not existing.is_active:
             raise Unauthorized("This account is no longer active", code="account_inactive")
         if profile.provider != AuthProvider.GOOGLE:
@@ -190,6 +195,14 @@ async def social_sign_in(
     response = await issue_session(session, user, method, device_name)
     response.is_new_user = True
     return response
+
+
+def _check_not_suspended(user: User) -> None:
+    if user.suspended_at is not None:
+        raise Forbidden(
+            "Your account is suspended. If you think this is a mistake, reply to the email we sent you.",
+            code="account_suspended",
+        )
 
 
 def _attach_identity(user: User, profile: ProviderProfile, now: datetime) -> None:

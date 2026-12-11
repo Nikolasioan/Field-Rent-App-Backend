@@ -58,7 +58,7 @@ from app.modules.bookings.schemas import (
 from app.modules.companies.models import Company
 from app.modules.fields.models import Field
 from app.modules.media.storage import media_url
-from app.modules.users.models import User, UserRole
+from app.modules.users.models import User
 
 logger = logging.getLogger(__name__)
 
@@ -319,8 +319,7 @@ async def get_owned_booking(
     stmt = _with_relations(
         select(Booking).join(Company, Company.id == Booking.company_id).where(Booking.id == booking_id)
     )
-    if owner.role != UserRole.ADMIN:
-        stmt = stmt.where(Company.owner_id == owner.id)
+    stmt = stmt.where(Company.owner_id == owner.id)
     if lock:
         stmt = stmt.with_for_update(of=Booking)
     booking = await session.scalar(stmt)
@@ -436,6 +435,21 @@ async def cancel_by_company(
     return await owner_booking_detail(session, booking)
 
 
+async def cancel_by_platform(session: AsyncSession, booking_id: uuid.UUID, reason: str) -> Booking:
+    """Cancelled by SportSpot support (admin console): refunded in full, the player and the venue told."""
+    booking = await session.scalar(
+        _with_relations(select(Booking).where(Booking.id == booking_id)).with_for_update(of=Booking)
+    )
+    if booking is None:
+        raise NotFound("Booking not found")
+    if booking.status not in ACTIVE_BOOKING_STATUSES:
+        raise Conflict("This booking is not active", code="not_cancellable")
+    if booking.end_at < utcnow():
+        raise Conflict("Past bookings can't be cancelled", code="not_cancellable")
+    await _cancel(session, booking, CancelledBy.SYSTEM, reason)
+    return booking
+
+
 async def _cancel(
     session: AsyncSession, booking: Booking, by: CancelledBy, reason: str | None, *, email: bool = True
 ) -> None:
@@ -479,6 +493,7 @@ async def release_for_closure(
     field_id: uuid.UUID | None = None,
     cancel: bool,
     reason: str | None,
+    by: CancelledBy = CancelledBy.COMPANY,
 ) -> int:
     """Before a venue or field goes off the app: refuse while bookings are ahead, unless the owner
     chose to cancel them. Each is then cancelled by the venue: refunded in full, the player told."""
@@ -492,7 +507,7 @@ async def release_for_closure(
             details={"count": len(bookings)},
         )
     for booking in bookings:
-        await _cancel(session, booking, CancelledBy.COMPANY, reason)
+        await _cancel(session, booking, by, reason)
     return len(bookings)
 
 

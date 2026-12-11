@@ -72,7 +72,7 @@ async def get_optional_user(
 
 
 async def get_current_owner(user: Annotated[User, Depends(get_current_user)]) -> User:
-    if user.role not in (UserRole.OWNER, UserRole.ADMIN):
+    if user.role != UserRole.OWNER:
         raise Forbidden("Only company accounts can do this", code="owner_only")
     return user
 

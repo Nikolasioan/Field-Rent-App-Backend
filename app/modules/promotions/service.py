@@ -40,7 +40,7 @@ from app.modules.promotions.schemas import (
     PromotionOut,
     normalize_code,
 )
-from app.modules.users.models import User, UserRole
+from app.modules.users.models import User
 
 MAX_OPEN_PROMOTIONS = 30  # not ended, per venue
 MAX_PROMOTIONS = 300  # all time, per venue
@@ -129,8 +129,7 @@ async def get_owned_promotion(
     stmt: Select[Promotion, Company] = (
         select(Promotion, Company).join(Company, Company.id == Promotion.company_id).where(Promotion.id == promotion_id)
     )
-    if owner.role != UserRole.ADMIN:
-        stmt = stmt.where(Company.owner_id == owner.id)
+    stmt = stmt.where(Company.owner_id == owner.id)
     if lock:
         stmt = stmt.with_for_update(of=Promotion)
     row = (await session.execute(stmt)).one_or_none()
