@@ -166,6 +166,8 @@ async def approve(session: AsyncSession, request_id: uuid.UUID, user: User) -> J
     if await _name_taken(session, league.id, item.team_name):
         raise Conflict("A team with this name is already in the league", code="team_exists")
     applicant = await session.get(User, item.user_id)
+    if applicant is None or not applicant.is_active:
+        raise Conflict("The person who sent this request no longer has an account", code="applicant_gone")
     seed = (await session.scalar(select(func.max(Team.seed)).where(Team.league_id == league.id)) or 0) + 1
     team = Team(
         league_id=league.id,
@@ -173,7 +175,7 @@ async def approve(session: AsyncSession, request_id: uuid.UUID, user: User) -> J
         short_name=item.short_name,
         color=item.color,
         seed=seed,
-        captain_name=applicant.full_name if applicant else None,
+        captain_name=applicant.full_name,
         contact_phone=item.contact_phone,
         manager_id=item.user_id,
     )

@@ -1,11 +1,11 @@
 import uuid
-from datetime import date
 
 from fastapi import APIRouter, Depends, Request, status
 
 from app.api.deps import CurrentOwner, CurrentUser, SessionDep
 from app.core.errors import ValidationFailed
 from app.core.rate_limit import RateLimit
+from app.core.schemas import ApiDate
 from app.modules.bookings.service import resolve_slots
 from app.modules.companies.service import get_owned_company
 from app.modules.fields.service import get_public_field
@@ -75,8 +75,8 @@ async def company_results(
     company_id: uuid.UUID,
     owner: CurrentOwner,
     session: SessionDep,
-    start: date | None = None,
-    end: date | None = None,
+    start: ApiDate | None = None,
+    end: ApiDate | None = None,
 ) -> list[PromotionResultOut]:
     """How the promotions that ran between start and end (exclusive) did, for the dashboard."""
     if start is not None and end is not None and (end <= start or (end - start).days > 400):

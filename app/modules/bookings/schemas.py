@@ -1,12 +1,12 @@
 import uuid
-from datetime import date, datetime
+from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Self
 
-from pydantic import AwareDatetime, EmailStr, StringConstraints, model_validator
+from pydantic import EmailStr, StringConstraints, model_validator
 from pydantic import Field as PydField
 
-from app.core.schemas import Name, Phone, RequestModel, ResponseModel
+from app.core.schemas import ApiDate, ApiDatetime, Name, Phone, RequestModel, ResponseModel
 from app.modules.bookings.models import (
     MANUAL_SOURCES,
     BookingSource,
@@ -25,7 +25,7 @@ SlotCount = Annotated[int, PydField(ge=1, le=8)]
 
 class BookingCreate(RequestModel):
     field_id: uuid.UUID
-    start_at: AwareDatetime  # must be exactly the start of an available slot
+    start_at: ApiDatetime  # must be exactly the start of an available slot
     slot_count: SlotCount = 1  # consecutive slots, e.g. 2 x 60' = 2 hours
     payment_method: PaymentMethod
     notes: Notes | None = None
@@ -42,7 +42,7 @@ SeriesWeeks = Annotated[int, PydField(ge=2, le=26)]
 class OwnerBookingCreate(RequestModel):
     """A booking the company enters itself (phone call or walk-in)."""
 
-    start_at: AwareDatetime
+    start_at: ApiDatetime
     slot_count: SlotCount = 1
     source: BookingSource = BookingSource.PHONE
     customer_name: Name
@@ -240,8 +240,8 @@ class BookingCreatedOut(ResponseModel):
 
 
 class OwnerBookingsQuery(RequestModel):
-    date_from: date
-    date_to: date
+    date_from: ApiDate
+    date_to: ApiDate
     field_id: uuid.UUID | None = None
     include_cancelled: bool = False
 

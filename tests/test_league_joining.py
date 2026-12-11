@@ -552,3 +552,22 @@ async def test_removal_notice_dropped_when_back_in_league(client: AsyncClient) -
     notice = (await notifications_of(member["user"]["id"], "league_removed"))[0]
     async with SessionFactory() as session:
         assert await freshness.refresh(session, notice) is None
+
+
+async def test_request_of_a_deleted_account_can_not_be_approved(client: AsyncClient) -> None:
+    org = await register(client)
+    fan = await register(client)
+    league = await make_league(client, org["headers"], teams=2)
+    lid = league["id"]
+    await client.patch(f"{API}/leagues/{lid}", headers=org["headers"], json={"accepts_requests": True})
+    resp = await client.post(f"{API}/leagues/{lid}/join-requests", headers=fan["headers"], json=request_body())
+    request_id = resp.json()["id"]
+
+    # Deleting the account withdraws the request; answering it afterwards finds nothing.
+    assert (
+        await client.post(f"{API}/me/delete", headers=fan["headers"], json={"password": "Secret123"})
+    ).status_code == 204
+    resp = await client.post(f"{API}/league-join-requests/{request_id}/approve", headers=org["headers"])
+    assert resp.status_code == 404
+    teams = (await client.get(f"{API}/leagues/{lid}", headers=org["headers"])).json()["teams"]
+    assert len(teams) == 2

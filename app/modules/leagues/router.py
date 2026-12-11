@@ -2,13 +2,12 @@
 Writes are limited to the organizer (and a team's manager for its players); 404 for anyone else."""
 
 import uuid
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, status
 
 from app.api.deps import CurrentUser, OptionalUser, Pagination, SessionDep, VerifiedUser
 from app.core.rate_limit import RateLimit
-from app.core.schemas import Page
+from app.core.schemas import Page, SearchText
 from app.modules.fields.models import Sport
 from app.modules.leagues import fixtures, follows, join_requests, membership, service
 from app.modules.leagues.models import JoinRequestStatus
@@ -71,7 +70,7 @@ async def list_leagues(
     user: OptionalUser,
     page: Pagination,
     sport: Sport | None = None,
-    q: Annotated[str | None, Query(max_length=100)] = None,
+    q: SearchText | None = None,
     mine: bool = False,
     following: bool = False,
     company_id: uuid.UUID | None = None,

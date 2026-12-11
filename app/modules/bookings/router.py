@@ -1,5 +1,4 @@
 import uuid
-from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Query, Request, status
@@ -7,7 +6,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request, status
 from app.api.deps import CurrentOwner, CurrentUser, Pagination, SessionDep, VerifiedUser
 from app.core.integrity import RequireIntegrity
 from app.core.rate_limit import RateLimit
-from app.core.schemas import Page
+from app.core.schemas import Page, SearchText
 from app.modules.bookings import manual, service
 from app.modules.bookings.schemas import (
     BookingCreate,
@@ -95,15 +94,9 @@ async def company_bookings(
     company_id: uuid.UUID,
     owner: CurrentOwner,
     session: SessionDep,
-    date_from: date,
-    date_to: date,
-    field_id: uuid.UUID | None = None,
-    include_cancelled: Annotated[bool, Query()] = False,
+    query: Annotated[OwnerBookingsQuery, Query()],
 ) -> list[OwnerBookingOut]:
     company = await get_owned_company(session, company_id, owner)
-    query = OwnerBookingsQuery(
-        date_from=date_from, date_to=date_to, field_id=field_id, include_cancelled=include_cancelled
-    )
     return await service.list_company_bookings(session, company, query)
 
 
@@ -118,7 +111,7 @@ async def search_customers(
     company_id: uuid.UUID,
     owner: CurrentOwner,
     session: SessionDep,
-    q: Annotated[str, Query(min_length=2, max_length=50)],
+    q: Annotated[SearchText, Query(min_length=2, max_length=50)],
 ) -> list[CustomerOut]:
     company = await get_owned_company(session, company_id, owner)
     return await manual.search_customers(session, company, q.strip())

@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     # --- Bookings ----------------------------------------------------------------------------
     booking_hold_minutes: int = 15  # how long an unpaid online booking blocks its slot
     booking_max_days_ahead: int = 90
+    owner_booking_max_days_ahead: int = 366  # phone bookings and the first week of a series
     booking_min_lead_minutes: int = 0  # how close to start time a slot can still be booked
     booking_max_slots: int = 8  # max consecutive slots in one booking
 

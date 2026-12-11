@@ -133,3 +133,33 @@ async def test_account_updated_webhook(client: AsyncClient, gateway: FakeGateway
     await _webhook(client, "evt_4", "account.updated", {"id": "acct_test", "charges_enabled": False})
     company = (await client.get(f"{API}/owner/companies/{venue['company']['id']}", headers=venue["h"])).json()
     assert company["stripe_charges_enabled"] is False and company["online_payment_available"] is False
+
+
+async def test_cancelling_after_a_partial_refund_returns_the_rest(client: AsyncClient, gateway: FakeGateway):
+    venue = await _online_venue(client)
+    player = await register(client)
+    created = await _book_online(client, venue, player)
+    await _webhook(client, "evt_p1", "payment_intent.succeeded", {"id": "pi_1", "amount_received": 4000})
+    # The venue refunded 10 € from the Stripe dashboard.
+    await _webhook(client, "evt_p2", "charge.refunded", {"payment_intent": "pi_1", "amount_refunded": 1000})
+
+    resp = await client.post(
+        f"{API}/owner/bookings/{created['booking']['id']}/cancel", headers=venue["h"], json={"reason": "Pitch flooded"}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["payment_status"] == "refunded"
+    assert gateway.refunds == [("pi_1", 3000)]  # only what the player hasn't had back yet
+
+
+async def test_an_unfinished_payment_does_not_block_account_deletion(client: AsyncClient, gateway: FakeGateway):
+    venue = await _online_venue(client)
+    player = await register(client)
+    await _book_online(client, venue, player)
+    resp = await client.post(f"{API}/me/delete", headers=player["headers"], json={"password": "Secret123"})
+    assert resp.status_code == 409 and resp.json()["error"]["code"] == "has_upcoming_bookings"  # still paying
+
+    async with SessionFactory() as session, session.begin():
+        await session.execute(update(Booking).values(hold_expires_at=utcnow() - timedelta(minutes=1)))
+    # The hold ran out (the app shows it as expired); the hourly job hasn't tidied it up yet.
+    resp = await client.post(f"{API}/me/delete", headers=player["headers"], json={"password": "Secret123"})
+    assert resp.status_code == 204, resp.text

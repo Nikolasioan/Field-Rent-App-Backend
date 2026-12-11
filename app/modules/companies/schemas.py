@@ -5,16 +5,16 @@ from typing import Annotated
 from pydantic import AnyHttpUrl, EmailStr, StringConstraints, field_validator
 from pydantic import Field as PydField
 
-from app.core.schemas import LongText, Phone, RequestModel, ResponseModel
+from app.core.schemas import LongText, Phone, RequestModel, ResponseModel, SingleLine
 from app.modules.companies.models import Amenity
 from app.modules.fields.models import Sport
 from app.modules.fields.schemas import FieldOut
 from app.modules.promotions.schemas import DealOut
 from app.modules.recommendations.schemas import RecommendationOut
 
-CompanyName = Annotated[str, StringConstraints(min_length=2, max_length=120)]
-Address = Annotated[str, StringConstraints(min_length=3, max_length=200)]
-City = Annotated[str, StringConstraints(min_length=2, max_length=100)]
+CompanyName = Annotated[str, StringConstraints(min_length=2, max_length=120), SingleLine]
+Address = Annotated[str, StringConstraints(min_length=3, max_length=200), SingleLine]
+City = Annotated[str, StringConstraints(min_length=2, max_length=100), SingleLine]
 PostalCode = Annotated[str, StringConstraints(max_length=20, pattern=r"^[A-Za-z0-9 \-]+$")]
 Country = Annotated[str, StringConstraints(min_length=2, max_length=2, pattern=r"^[A-Z]{2}$")]
 Latitude = Annotated[float, PydField(ge=-90, le=90)]

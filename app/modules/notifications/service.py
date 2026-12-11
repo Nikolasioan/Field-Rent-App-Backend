@@ -230,10 +230,15 @@ async def register_device(
     """Upsert this install's push token. A token belongs to one install: if someone else was signed
     in on this phone before, the token moves to the current account."""
     now = utcnow()
+    # Insert-or-keep first, so the app registering the same token twice at once (start-up and a
+    # token refresh) can't collide on the unique token.
+    await session.execute(
+        insert(PushDevice)
+        .values(id=uuid.uuid4(), token=data.token, user_id=user.id, last_seen_at=now, platform=data.platform)
+        .on_conflict_do_nothing(index_elements=[PushDevice.token])
+    )
     device = await session.scalar(select(PushDevice).where(PushDevice.token == data.token).with_for_update())
-    if device is None:
-        device = PushDevice(token=data.token, user_id=user.id, last_seen_at=now)
-        session.add(device)
+    assert device is not None
     device.user_id = user.id
     device.session_id = session_id
     device.platform = data.platform

@@ -1,12 +1,11 @@
 import uuid
-from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Query, status
 from pydantic import Field as PydField
 
 from app.api.deps import CurrentOwner, OptionalUser, SessionDep
-from app.core.schemas import RequestModel, ResponseModel
+from app.core.schemas import ApiDate, RequestModel, ResponseModel
 from app.modules.availability import service
 from app.modules.availability.schemas import (
     DayAvailabilityOut,
@@ -25,7 +24,7 @@ owner_router = APIRouter(prefix="/owner", tags=["owner · schedule"])
 
 @public_router.get("", response_model=DayAvailabilityOut)
 async def day_availability(
-    field_id: uuid.UUID, day: Annotated[date, Query(alias="date")], session: SessionDep, user: OptionalUser
+    field_id: uuid.UUID, day: Annotated[ApiDate, Query(alias="date")], session: SessionDep, user: OptionalUser
 ) -> DayAvailabilityOut:
     field = await get_public_field(session, field_id)
     return await service.get_day_availability(session, field, day, viewer=user, with_deals=True)
@@ -34,7 +33,7 @@ async def day_availability(
 @public_router.get("/calendar", response_model=list[DaySummaryOut])
 async def calendar(
     field_id: uuid.UUID,
-    start: date,
+    start: ApiDate,
     session: SessionDep,
     days: Annotated[int, Query(ge=1, le=service.MAX_CALENDAR_DAYS)] = 14,
 ) -> list[DaySummaryOut]:
@@ -49,7 +48,7 @@ async def get_schedule(field_id: uuid.UUID, owner: CurrentOwner, session: Sessio
 
 @owner_router.get("/fields/{field_id}/availability", response_model=DayAvailabilityOut)
 async def owner_day_availability(
-    field_id: uuid.UUID, day: Annotated[date, Query(alias="date")], owner: CurrentOwner, session: SessionDep
+    field_id: uuid.UUID, day: Annotated[ApiDate, Query(alias="date")], owner: CurrentOwner, session: SessionDep
 ) -> DayAvailabilityOut:
     """Same as the public endpoint, but also works for hidden venues/fields (previews, manual bookings)."""
     field = await get_owned_field(session, field_id, owner)

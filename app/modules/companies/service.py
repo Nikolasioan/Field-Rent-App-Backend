@@ -219,6 +219,8 @@ async def create_company(session: AsyncSession, owner: User, data: CompanyCreate
     count = await session.scalar(select(func.count()).where(Company.owner_id == owner.id)) or 0
     if count >= MAX_COMPANIES_PER_OWNER:
         raise ValidationFailed("You have reached the maximum number of companies", code="limit_reached")
+    if not (data.allow_on_site_payment or data.allow_online_payment):
+        raise ValidationFailed("Keep at least one way to pay", code="no_payment_method")
     values = data.model_dump()
     values["website"] = str(data.website) if data.website else None
     company = Company(owner_id=owner.id, **values)
@@ -242,6 +244,8 @@ async def update_company(
         setattr(company, key, value)
     if (company.latitude is None) != (company.longitude is None):
         raise ValidationFailed("Latitude and longitude must be set together", code="invalid_location")
+    if not (company.allow_on_site_payment or company.allow_online_payment):
+        raise ValidationFailed("Keep at least one way to pay", code="no_payment_method")
     if closing:  # last: every other check has passed before any booking is cancelled and refunded
         await _close(session, company, data)
     await session.flush()

@@ -25,8 +25,11 @@ def display_name(full_name: str) -> str:
     return f"{parts[0]} {parts[-1][0]}."
 
 
-async def _active_company(session: AsyncSession, company_id: uuid.UUID) -> Company:
-    company = await session.scalar(select(Company).where(Company.id == company_id, Company.is_active.is_(True)))
+async def _active_company(session: AsyncSession, company_id: uuid.UUID, *, lock: bool = False) -> Company:
+    stmt = select(Company).where(Company.id == company_id, Company.is_active.is_(True))
+    if lock:
+        stmt = stmt.with_for_update()
+    company = await session.scalar(stmt)
     if company is None:
         raise NotFound("Company not found")
     return company
@@ -81,6 +84,7 @@ async def _has_completed_booking(session: AsyncSession, company_id: uuid.UUID, u
             Booking.company_id == company_id,
             Booking.user_id == user_id,
             Booking.status == BookingStatus.CONFIRMED,
+            Booking.no_show.is_(False),  # the venue says they never came: nothing to review
             Booking.end_at <= utcnow(),
         )
         .limit(1)
@@ -89,7 +93,9 @@ async def _has_completed_booking(session: AsyncSession, company_id: uuid.UUID, u
 
 
 async def upsert_my_review(session: AsyncSession, company_id: uuid.UUID, user: User, data: ReviewIn) -> ReviewOut:
-    company = await _active_company(session, company_id)
+    # Locked: the venue's rating is recomputed below, and two first reviews sent at once by the same
+    # person must not both try to insert.
+    company = await _active_company(session, company_id, lock=True)
     if company.owner_id == user.id:
         raise Forbidden("You can't review your own company", code="own_company")
     if not await _has_completed_booking(session, company_id, user.id):

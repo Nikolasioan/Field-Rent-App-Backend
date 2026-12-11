@@ -3,16 +3,16 @@ from datetime import date, datetime, time
 from enum import StrEnum
 from typing import Annotated, Self
 
-from pydantic import AwareDatetime, StringConstraints, field_validator, model_validator
 from pydantic import Field as PydField
+from pydantic import StringConstraints, field_validator, model_validator
 
-from app.core.schemas import RequestModel, ResponseModel
+from app.core.schemas import ApiDate, ApiDatetime, RequestModel, ResponseModel, SingleLine
 from app.modules.availability.engine import MIDNIGHT
 from app.modules.bookings.schemas import SlotCount
 from app.modules.promotions.models import DiscountType, PromotionKind
 from app.modules.promotions.rules import PromotionState
 
-PromotionName = Annotated[str, StringConstraints(min_length=2, max_length=60)]
+PromotionName = Annotated[str, StringConstraints(min_length=2, max_length=60), SingleLine]
 # What people type: letters, digits and dashes. Stored upper case.
 CODE_PATTERN = r"^[A-Za-z0-9-]{3,20}$"
 CodeText = Annotated[str, StringConstraints(pattern=CODE_PATTERN)]
@@ -34,8 +34,8 @@ class PromotionIn(RequestModel):
     code: CodeText | None = None
     discount_type: DiscountType
     discount_value: Annotated[int, PydField(ge=1, le=MAX_AMOUNT_CENTS)]
-    starts_on: date
-    ends_on: date | None = None
+    starts_on: ApiDate
+    ends_on: ApiDate | None = None
     weekdays: list[Annotated[int, PydField(ge=1, le=7)]] | None = PydField(default=None, max_length=7)
     start_time: time | None = None
     end_time: time | None = None
@@ -144,7 +144,7 @@ class DealOut(ResponseModel):
 
 class QuoteIn(RequestModel):
     field_id: uuid.UUID
-    start_at: AwareDatetime
+    start_at: ApiDatetime
     slot_count: SlotCount = 1
     promo_code: TypedCode | None = None
 

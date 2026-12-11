@@ -126,6 +126,7 @@ async def queue_review_prompts() -> None:
                 .where(
                     Booking.status == BookingStatus.CONFIRMED,
                     Booking.user_id.is_not(None),
+                    Booking.no_show.is_(False),
                     Booking.start_at > now - timedelta(days=3),
                     Booking.end_at <= now - timedelta(hours=1),
                     Booking.end_at > now - timedelta(days=2),
