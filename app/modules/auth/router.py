@@ -8,7 +8,7 @@ from app.core.integrity import RequireIntegrity
 from app.core.rate_limit import RateLimit
 from app.modules.auth import account, service
 from app.modules.auth.models import AuthProvider
-from app.modules.auth.providers import get_verifier
+from app.modules.auth.providers import get_verifier, verify_facebook
 from app.modules.auth.schemas import (
     ChangeEmailRequest,
     ChangePasswordRequest,
@@ -101,8 +101,8 @@ async def sign_in_with_google(data: GoogleSignInRequest, session: SessionDep, lo
     dependencies=[Depends(RateLimit("social", limit=20, window_seconds=300)), Depends(RequireIntegrity("facebook"))],
 )
 async def sign_in_with_facebook(data: FacebookSignInRequest, session: SessionDep, locale: Locale) -> TokenResponse:
-    """Exchange a Facebook user access token (from the Facebook SDK) for a SportSpot session."""
-    profile = await get_verifier(AuthProvider.FACEBOOK).verify(data.access_token)
+    """Exchange a Facebook user access token, or a Limited Login ID token (iOS), for a SportSpot session."""
+    profile = await verify_facebook(access_token=data.access_token, id_token=data.id_token)
     return await service.social_sign_in(
         session,
         profile,
@@ -201,7 +201,7 @@ async def link_google(data: LinkGoogleRequest, user: CurrentUser, session: Sessi
 
 @account_router.post("/identities/facebook", response_model=UserOut, dependencies=_sensitive)
 async def link_facebook(data: LinkFacebookRequest, user: CurrentUser, session: SessionDep) -> UserOut:
-    profile = await get_verifier(AuthProvider.FACEBOOK).verify(data.access_token)
+    profile = await verify_facebook(access_token=data.access_token, id_token=data.id_token)
     return await account.link_identity(session, user, profile)
 
 

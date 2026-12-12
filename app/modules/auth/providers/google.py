@@ -1,16 +1,12 @@
-"""Google ID token verification (Sign in with Google via Android Credential Manager).
+"""Google ID token verification (Sign in with Google: Credential Manager on Android, the Google
+Sign-In SDK on iOS).
 
 The app receives an ID token (a JWT signed by Google) and sends it here. We verify it ourselves:
-RS256 signature against Google's published keys, issuer, audience (our OAuth client IDs), expiry,
+RS256 signature against Google's published keys, issuer, audience (our OAuth client IDs: the web
+client the Android app names as serverClientId, and the iOS client), expiry,
 and that Google has verified the email. Nothing the client says about the user is trusted.
 """
 
-import asyncio
-import re
-import time
-from typing import Any
-
-import httpx
 import jwt
 
 from app.core.config import get_settings
@@ -19,50 +15,18 @@ from app.modules.auth.providers.base import (
     InvalidProviderToken,
     ProviderNotConfigured,
     ProviderProfile,
-    ProviderUnavailable,
 )
+from app.modules.auth.providers.jwks import JwksCache
 
 GOOGLE_CERTS_URL = "https://www.googleapis.com/oauth2/v3/certs"
 GOOGLE_ISSUERS = ("accounts.google.com", "https://accounts.google.com")
-_DEFAULT_KEY_TTL = 3600
-_MAX_AGE = re.compile(r"max-age=(\d+)")
 
 
-class GoogleKeyCache:
+class GoogleKeyCache(JwksCache):
     """Google's signing keys, cached for as long as Google's Cache-Control allows."""
 
     def __init__(self, url: str = GOOGLE_CERTS_URL) -> None:
-        self._url = url
-        self._keys: dict[str, Any] = {}
-        self._expires_at = 0.0
-        self._lock = asyncio.Lock()
-
-    async def get(self, kid: str) -> Any:
-        if time.monotonic() >= self._expires_at or kid not in self._keys:
-            await self._refresh(force=kid not in self._keys)
-        key = self._keys.get(kid)
-        if key is None:
-            raise InvalidProviderToken()
-        return key
-
-    async def _refresh(self, *, force: bool) -> None:
-        async with self._lock:
-            if not force and time.monotonic() < self._expires_at:
-                return
-            try:
-                async with httpx.AsyncClient(timeout=10) as client:
-                    response = await client.get(self._url)
-                    response.raise_for_status()
-            except httpx.HTTPError as exc:
-                raise ProviderUnavailable() from exc
-            keys: dict[str, Any] = {}
-            for jwk in response.json().get("keys", []):
-                if jwk.get("kty") == "RSA" and jwk.get("kid"):
-                    keys[jwk["kid"]] = jwt.PyJWK.from_dict(jwk, algorithm="RS256").key
-            match = _MAX_AGE.search(response.headers.get("cache-control", ""))
-            ttl = int(match.group(1)) if match else _DEFAULT_KEY_TTL
-            self._keys = keys
-            self._expires_at = time.monotonic() + min(ttl, 24 * 3600)
+        super().__init__(url)
 
 
 class GoogleVerifier:

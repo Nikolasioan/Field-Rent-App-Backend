@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import EmailStr, StringConstraints, field_validator
+from pydantic import EmailStr, StringConstraints, field_validator, model_validator
 
 from app.core.schemas import Name, Phone, RequestModel, ResponseModel, SingleLine
 from app.modules.auth.models import AuthMethod
@@ -13,6 +13,8 @@ OpaqueToken = Annotated[str, StringConstraints(min_length=20, max_length=200)]
 # Provider tokens are verified with the provider; the limits only stop absurd payloads early.
 GoogleIdToken = Annotated[str, StringConstraints(min_length=20, max_length=4096, pattern=r"^[A-Za-z0-9_\-.]+$")]
 FacebookAccessToken = Annotated[str, StringConstraints(min_length=20, max_length=1024, pattern=r"^[A-Za-z0-9_\-|]+$")]
+# Facebook Limited Login (iOS) gives an OpenID Connect ID token (a JWT) instead of an access token.
+FacebookIdToken = Annotated[str, StringConstraints(min_length=20, max_length=8192, pattern=r"^[A-Za-z0-9_\-.]+$")]
 Code = Annotated[str, StringConstraints(pattern=r"^\d{6}$")]
 DeviceName = Annotated[str, StringConstraints(max_length=100), SingleLine]
 # Admin accounts can never be created through the API.
@@ -53,8 +55,21 @@ class GoogleSignInRequest(RequestModel):
     device_name: DeviceName | None = None
 
 
-class FacebookSignInRequest(RequestModel):
-    access_token: FacebookAccessToken
+class FacebookCredential(RequestModel):
+    """Exactly one of: a user access token (Android, classic Facebook Login) or a Limited Login ID
+    token (iOS, when the person declines App Tracking Transparency or the app asks for Limited Login)."""
+
+    access_token: FacebookAccessToken | None = None
+    id_token: FacebookIdToken | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> "FacebookCredential":
+        if (self.access_token is None) == (self.id_token is None):
+            raise ValueError("Send either access_token or id_token")
+        return self
+
+
+class FacebookSignInRequest(FacebookCredential):
     account_type: AccountType = "player"
     accept_terms: bool = False
     device_name: DeviceName | None = None
@@ -122,8 +137,8 @@ class LinkGoogleRequest(RequestModel):
     id_token: GoogleIdToken
 
 
-class LinkFacebookRequest(RequestModel):
-    access_token: FacebookAccessToken
+class LinkFacebookRequest(FacebookCredential):
+    pass
 
 
 class SessionOut(ResponseModel):

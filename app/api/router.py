@@ -14,6 +14,7 @@ from app.modules.favorites.router import router as favorites_router
 from app.modules.fields.router import owner_router as fields_owner_router
 from app.modules.fields.router import public_router as fields_router
 from app.modules.insights.router import owner_router as insights_owner_router
+from app.modules.integrity.router import router as integrity_router
 from app.modules.leagues.router import (
     invites_router,
     join_requests_router,
@@ -55,6 +56,7 @@ for router in (
     players_router,
     matches_router,
     legal_router,
+    integrity_router,
 ):
     api_router.include_router(router)
 

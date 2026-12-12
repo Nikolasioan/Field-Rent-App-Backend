@@ -16,8 +16,10 @@ from app.api.router import api_router
 from app.core.config import Environment, get_settings
 from app.core.database import engine
 from app.core.errors import register_exception_handlers
+from app.core.integrity import set_app_attest_verifier
 from app.core.middleware import BodySizeLimitMiddleware, RequestContextMiddleware, SecurityHeadersMiddleware
 from app.modules.bookings.jobs import run_periodically
+from app.modules.integrity.service import AppAttestAssertionVerifier
 from app.modules.leagues.share import router as league_share_router
 
 
@@ -54,6 +56,7 @@ def create_app() -> FastAPI:
     # No CORSMiddleware on purpose: the API serves a native app, not browsers on other origins.
 
     register_exception_handlers(app)
+    set_app_attest_verifier(AppAttestAssertionVerifier())
     app.include_router(api_router, prefix=settings.api_prefix)
     app.include_router(league_share_router)  # short links at the site root: /l/{id}
 

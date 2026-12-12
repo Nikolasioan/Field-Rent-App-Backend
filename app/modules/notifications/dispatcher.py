@@ -177,6 +177,7 @@ async def _deliver(notification_id: uuid.UUID) -> None:
                     high_priority=spec.urgency is not Urgency.LOW,
                     ttl_seconds=int(ttl.total_seconds()),
                     collapse_key=n.ref,
+                    platform=device.platform,
                 )
             )
             results.append(result)

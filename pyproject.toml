@@ -16,6 +16,7 @@ dependencies = [
     "redis>=8.2",
     "stripe>=17.1",
     "pillow>=13.0",
+    "cbor2>=6.3",
 ]
 
 [project.optional-dependencies]

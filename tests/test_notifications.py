@@ -20,6 +20,7 @@ from app.modules.notifications.events import booking_data
 from app.modules.notifications.messages import render
 from app.modules.notifications.models import DeliveryStatus, Notification, PushDevice
 from app.modules.notifications.policy import QuietHours, next_delivery_time, zone
+from app.modules.notifications.push import PushMessage, apns_config, fcm_message
 from app.modules.notifications.scheduler import (
     evening_before,
     queue_booking_reminders,
@@ -633,6 +634,65 @@ async def test_new_sign_in_alerts_other_devices(client: AsyncClient) -> None:
     (alert,) = sent_to(token)
     assert alert["type"] == "new_sign_in" and "Pixel 9" in alert["body"]
     assert alert["link"] == "sportspot://account/security"
+
+
+async def test_ios_devices_get_the_same_message_as_an_apns_alert(client: AsyncClient) -> None:
+    player = await register(client)
+    token = _token()
+    resp = await client.put(
+        f"{API}/me/push-devices", headers=player["headers"], json={"token": token, "platform": "ios"}
+    )
+    assert resp.status_code == 204, resp.text
+    async with SessionFactory() as session:
+        device = await session.scalar(select(PushDevice).where(PushDevice.token == token))
+    assert device is not None and device.platform == "ios"
+    resp = await client.put(
+        f"{API}/me/push-devices", headers=player["headers"], json={"token": _token(), "platform": "windows"}
+    )
+    assert resp.status_code == 422
+
+    resp = await client.post(f"{API}/auth/login", json={"email": player["email"], "password": "Secret123"})
+    assert resp.status_code == 200
+    await delivered()
+    (message,) = [m for m in pushes().sent if m.token == token]
+    assert message.platform == "ios" and message.data["type"] == "new_sign_in"
+
+
+def test_fcm_message_per_platform() -> None:
+    data = {"id": "1", "category": "bookings", "title": "Booked", "body": "Court 1, 18:00", "link": "", "tag": "b:42"}
+    android = fcm_message(PushMessage("t", data, high_priority=True, ttl_seconds=600, collapse_key="booking:42"))
+    assert android == {
+        "token": "t",
+        "data": data,
+        "android": {"priority": "HIGH", "ttl": "600s", "collapse_key": "booking:42"},
+    }
+
+    ios = PushMessage("t", data, high_priority=False, ttl_seconds=600, collapse_key="booking:42", platform="ios")
+    body = fcm_message(ios)
+    assert "android" not in body and body["data"] == data  # the same keys reach the app on tap
+    apns = apns_config(ios, now=1_000_000)
+    assert apns["headers"] == {
+        "apns-push-type": "alert",
+        "apns-priority": "5",
+        "apns-expiration": "1000600",
+        "apns-collapse-id": "booking:42",
+    }
+    assert apns["payload"] == {
+        "aps": {
+            "alert": {"title": "Booked", "body": "Court 1, 18:00"},
+            "sound": "default",
+            "mutable-content": 1,
+            "thread-id": "b:42",
+        }
+    }
+
+    urgent = apns_config(
+        PushMessage("t", data, high_priority=True, ttl_seconds=0, collapse_key="x" * 80, platform="ios")
+    )
+    headers = urgent["headers"]
+    assert isinstance(headers, dict)
+    assert headers["apns-priority"] == "10" and headers["apns-expiration"] == "0"
+    assert len(headers["apns-collapse-id"].encode()) == 64  # APNs' limit, still stable per key
 
 
 # --- Inbox ----------------------------------------------------------------------------------------

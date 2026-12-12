@@ -4,6 +4,11 @@ The app receives a user access token from the Facebook SDK and sends it here. We
 whether the token is valid *and was issued to our app* (debug_token with our app token), then read
 the profile with that token plus an appsecret_proof, and check both answers describe the same user.
 A token issued to any other app is rejected, so tokens harvested elsewhere can't be replayed.
+
+On iOS, Facebook Login may run in *Limited Login* mode (always when the person declines App Tracking
+Transparency). There is no access token then, only an OpenID Connect ID token signed by Facebook.
+:class:`FacebookLimitedLoginVerifier` checks it ourselves: RS256 signature against Facebook's
+published keys, issuer, audience (our app id) and expiry.
 """
 
 import hashlib
@@ -11,6 +16,7 @@ import hmac
 from typing import Any
 
 import httpx
+import jwt
 
 from app.core.config import get_settings
 from app.modules.auth.models import AuthProvider
@@ -20,8 +26,11 @@ from app.modules.auth.providers.base import (
     ProviderProfile,
     ProviderUnavailable,
 )
+from app.modules.auth.providers.jwks import JwksCache
 
 GRAPH_URL = "https://graph.facebook.com"
+LIMITED_LOGIN_JWKS_URL = "https://limited.facebook.com/.well-known/oauth/openid/jwks/"
+LIMITED_LOGIN_ISSUERS = ("https://www.facebook.com", "https://facebook.com")
 
 
 class FacebookVerifier:
@@ -77,3 +86,48 @@ class FacebookVerifier:
         if not isinstance(body, dict):
             raise InvalidProviderToken()
         return body
+
+
+class FacebookLimitedLoginVerifier:
+    provider = AuthProvider.FACEBOOK
+
+    def __init__(self, keys: JwksCache | None = None) -> None:
+        self._keys = keys or JwksCache(LIMITED_LOGIN_JWKS_URL)
+
+    async def verify(self, token: str) -> ProviderProfile:
+        settings = get_settings()
+        if not settings.facebook_app_id:
+            raise ProviderNotConfigured()
+        try:
+            header = jwt.get_unverified_header(token)
+        except jwt.PyJWTError as exc:
+            raise InvalidProviderToken() from exc
+        if header.get("alg") != "RS256" or not isinstance(header.get("kid"), str):
+            raise InvalidProviderToken()
+        key = await self._keys.get(header["kid"])
+        try:
+            claims = jwt.decode(
+                token,
+                key,
+                algorithms=["RS256"],  # pinned: never trust the token's own "alg"
+                audience=settings.facebook_app_id,
+                issuer=LIMITED_LOGIN_ISSUERS,
+                leeway=30,
+                options={"require": ["exp", "iat", "iss", "aud", "sub"]},
+            )
+        except jwt.PyJWTError as exc:
+            raise InvalidProviderToken() from exc
+        subject = claims.get("sub")
+        if not isinstance(subject, str) or not subject:
+            raise InvalidProviderToken()
+        email = claims.get("email")
+        name = claims.get("name")
+        return ProviderProfile(
+            provider=AuthProvider.FACEBOOK,
+            # The same app-scoped user id the Graph API returns, so an account links either way.
+            subject=subject,
+            # Present only when the person shared it; Facebook only shares emails it has confirmed.
+            email=email.strip().lower() if isinstance(email, str) and email else None,
+            email_verified=isinstance(email, str) and bool(email),
+            name=name if isinstance(name, str) else None,
+        )

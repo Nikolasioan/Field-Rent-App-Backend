@@ -7,6 +7,7 @@ from app.modules.bookings.models import Booking
 from app.modules.companies.models import Company
 from app.modules.favorites.models import Favorite
 from app.modules.fields.models import Field, FieldPhoto
+from app.modules.integrity.models import AppAttestKey
 from app.modules.leagues.models import (
     JoinRequest,
     League,
@@ -28,6 +29,7 @@ from app.modules.reviews.models import Review
 from app.modules.users.models import User
 
 __all__ = [
+    "AppAttestKey",
     "AvailabilityException",
     "AvailabilityRule",
     "Base",
