@@ -1,12 +1,19 @@
 """Push delivery providers: Firebase Cloud Messaging (HTTP v1), console (development) and memory
 (tests).
 
-Messages are *data* messages: the app builds the notification itself, so it can use the right
-channel, replace an earlier notification about the same booking, group a venue's bookings and open
-the exact screen on tap, whether the app is open, in the background or closed.
+On Android, messages are *data* messages: the app builds the notification itself, so it can use the
+right channel, replace an earlier notification about the same booking, group a venue's bookings and
+open the exact screen on tap, whether the app is open, in the background or closed.
+
+iOS does not wake a closed app for a data message, so iOS devices get an APNs *alert* as well: the
+system shows the title and body, groups by `thread-id`, replaces by `apns-collapse-id`, and the app's
+notification service extension (`mutable-content`) can still adjust it. The same data keys travel
+along, so tapping opens the same screen as on Android.
 """
 
+import hashlib
 import logging
+import time
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
@@ -35,6 +42,55 @@ class PushMessage:
     high_priority: bool
     ttl_seconds: int
     collapse_key: str | None = None
+    platform: str = "android"  # "android" | "ios", as the device registered
+
+
+# APNs refuses an apns-collapse-id over 64 bytes.
+_APNS_COLLAPSE_ID_MAX = 64
+
+
+def _apns_collapse_id(key: str) -> str:
+    if len(key.encode()) <= _APNS_COLLAPSE_ID_MAX:
+        return key
+    return hashlib.sha256(key.encode()).hexdigest()  # 64 hex characters, still stable per key
+
+
+def apns_config(message: PushMessage, now: float | None = None) -> dict[str, object]:
+    """The `apns` block of an FCM v1 message for an iOS device."""
+    ttl = max(0, message.ttl_seconds)
+    headers = {
+        "apns-push-type": "alert",
+        "apns-priority": "10" if message.high_priority else "5",
+        # 0 means "deliver now or never"; otherwise an absolute UNIX time.
+        "apns-expiration": str(int((time.time() if now is None else now) + ttl) if ttl else 0),
+    }
+    if message.collapse_key:
+        headers["apns-collapse-id"] = _apns_collapse_id(message.collapse_key)
+    aps: dict[str, object] = {
+        "alert": {"title": message.data.get("title", ""), "body": message.data.get("body", "")},
+        "sound": "default",
+        "mutable-content": 1,
+    }
+    thread = message.data.get("tag") or message.data.get("category")
+    if thread:
+        aps["thread-id"] = thread
+    return {"headers": headers, "payload": {"aps": aps}}
+
+
+def fcm_message(message: PushMessage) -> dict[str, object]:
+    """The FCM v1 `message` object for one device."""
+    body: dict[str, object] = {"token": message.token, "data": message.data}
+    if message.platform == "ios":
+        body["apns"] = apns_config(message)
+    else:
+        android: dict[str, object] = {
+            "priority": "HIGH" if message.high_priority else "NORMAL",
+            "ttl": f"{max(0, message.ttl_seconds)}s",
+        }
+        if message.collapse_key:
+            android["collapse_key"] = message.collapse_key
+        body["android"] = android
+    return body
 
 
 class PushProvider(Protocol):
@@ -49,17 +105,11 @@ class FcmProvider:
         account = get_service_account()
         if account is None:
             return SendResult.FAILED
-        android: dict[str, object] = {
-            "priority": "HIGH" if message.high_priority else "NORMAL",
-            "ttl": f"{max(0, message.ttl_seconds)}s",
-        }
-        if message.collapse_key:
-            android["collapse_key"] = message.collapse_key
         try:
             access = await account.access_token(_FCM_SCOPE)
             response = await self._client.post(
                 f"https://fcm.googleapis.com/v1/projects/{account.project_id}/messages:send",
-                json={"message": {"token": message.token, "data": message.data, "android": android}},
+                json={"message": fcm_message(message)},
                 headers={"Authorization": f"Bearer {access}"},
             )
         except (httpx.HTTPError, GoogleAuthError):

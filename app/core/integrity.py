@@ -19,12 +19,18 @@ Protected endpoints (sign-up, sign-in, password reset, bookings, reviews, new ve
 If Google itself can't be reached the request is let through (and logged): an outage at Google
 should not lock everyone out. A token Google says is invalid, a replayed token (Google clears the
 verdicts of a token decoded twice) or a token for a different request is always a failure.
+
+The iOS app sends an Apple App Attest assertion instead, under the same header and mode:
+``ios.<keyId>.<base64 assertion>``. The key was attested once (app/modules/integrity) and now signs
+the same request hash; its signature counter must go up with every request, so an assertion can't
+be replayed. Until ``APPLE_TEAM_ID`` is set, iOS proofs count as unavailable (let through, logged).
 """
 
 import base64
 import binascii
 import hashlib
 import logging
+import re
 import time
 from typing import Any, Protocol
 
@@ -41,6 +47,8 @@ logger = logging.getLogger(__name__)
 INTEGRITY_HEADER = "X-Integrity-Token"
 _SCOPE = "https://www.googleapis.com/auth/playintegrity"
 _MAX_TOKEN_LENGTH = 16_384  # real tokens are a few KB; don't forward junk to Google
+IOS_TOKEN_PREFIX = "ios."  # noqa: S105 — a format marker, not a secret
+_IOS_TOKEN = re.compile(r"^ios\.([A-Za-z0-9+/]{43}=)\.([A-Za-z0-9+/]+={0,2})$")
 
 
 class IntegrityUnavailable(Exception):
@@ -83,7 +91,21 @@ class GooglePlayIntegrityDecoder:
         return payload
 
 
+class AppAttestVerifier(Protocol):
+    async def verify(self, key_id: str, assertion: bytes, client_data: bytes) -> str | None:
+        """The reason the assertion fails, or None when it passes. Raises IntegrityUnavailable when
+        it can't be checked at all."""
+        ...
+
+
 _decoder: IntegrityDecoder = GooglePlayIntegrityDecoder()
+_app_attest: AppAttestVerifier | None = None
+
+
+def set_app_attest_verifier(verifier: AppAttestVerifier | None) -> None:
+    """Registered by the application at start-up (the keys live in app/modules/integrity)."""
+    global _app_attest
+    _app_attest = verifier
 
 
 def set_decoder(decoder: IntegrityDecoder) -> None:
@@ -173,16 +195,19 @@ class RequireIntegrity:
         reason = await self._check(request, settings)
         if reason is None:
             return
+        ios = request.headers.get(INTEGRITY_HEADER, "").strip().startswith(IOS_TOKEN_PREFIX)
         logger.warning(
-            "Play Integrity check failed: action=%s reason=%s ip=%s mode=%s",
+            "Integrity check failed: action=%s platform=%s reason=%s ip=%s mode=%s",
             self.action,
+            "ios" if ios else "android",
             reason,
             client_ip(request),
             settings.play_integrity_mode,
         )
         if settings.play_integrity_mode == "enforce":
+            store = "the App Store" if ios else "Google Play"
             raise Forbidden(
-                "We couldn't verify this request. Please use the latest SportSpot app from Google Play.",
+                f"We couldn't verify this request. Please use the latest SportSpot app from {store}.",
                 code="integrity_failed",
             )
 
@@ -192,6 +217,8 @@ class RequireIntegrity:
             return "missing_token"
         if len(token) > _MAX_TOKEN_LENGTH:
             return "invalid_token"
+        if token.startswith(IOS_TOKEN_PREFIX):
+            return await self._check_ios(token, request)
         try:
             payload = await get_decoder().decode(token)
         except InvalidIntegrityToken:
@@ -201,3 +228,23 @@ class RequireIntegrity:
             return None
         expected = request_hash(request.method, request.url.path, await request.body())
         return evaluate(payload, expected, settings)
+
+    async def _check_ios(self, token: str, request: Request) -> str | None:
+        match = _IOS_TOKEN.match(token)
+        if match is None:
+            return "invalid_token"
+        key_id, encoded = match.groups()
+        try:
+            assertion = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError):
+            return "invalid_token"
+        if _app_attest is None:
+            logger.warning("App Attest verifier not registered, request allowed: action=%s", self.action)
+            return None
+        # The app signed SHA-256 of the request hash (hex, as text): the same binding as on Android.
+        expected = request_hash(request.method, request.url.path, await request.body())
+        try:
+            return await _app_attest.verify(key_id, assertion, expected.encode())
+        except IntegrityUnavailable:
+            logger.warning("App Attest unavailable, request allowed: action=%s", self.action, exc_info=True)
+            return None

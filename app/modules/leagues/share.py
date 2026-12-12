@@ -1,10 +1,11 @@
 """Shareable league links.
 
 `/l/{league_id}` is the link the app shares for a public league. With the app installed, Android
-opens it straight in the app (verified App Link, see `/.well-known/assetlinks.json`). Otherwise the
-browser shows a small page with the league's name and a button that opens the app, or Google Play
-when the app isn't there. Private leagues have no public page: they answer exactly like an unknown
-id, so a link can't reveal that a private league exists.
+opens it straight in the app (verified App Link, see `/.well-known/assetlinks.json`), and so does iOS
+(Universal Link, see `/.well-known/apple-app-site-association`). Otherwise the browser shows a small
+page with the league's name and a button that opens the app, or the store when the app isn't there.
+Private leagues have no public page: they answer exactly like an unknown id, so a link can't reveal
+that a private league exists.
 """
 
 import html
@@ -12,7 +13,7 @@ import uuid
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import func, select
 
@@ -28,6 +29,7 @@ _HEADERS = {
     "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
     "cache-control": "public, max-age=300",
     "referrer-policy": "no-referrer",
+    "vary": "User-Agent",  # the "Open in the app" link differs between iOS and Android
 }
 
 _SPORTS = {
@@ -72,8 +74,24 @@ def _store_url() -> str:
     return f"https://play.google.com/store/apps/details?id={get_settings().android_package_name}"
 
 
-def _app_url(league_id: uuid.UUID) -> str:
-    """An Android intent link: opens the app on the league, or Google Play when it isn't installed."""
+def _store_links() -> str:
+    links = [f'<a class="alt" href="{html.escape(_store_url())}">Get SportSpot on Google Play</a>']
+    app_store = get_settings().ios_app_store_url
+    if app_store:
+        links.append(f'<a class="alt" href="{html.escape(app_store)}">Download on the App Store</a>')
+    return "<br>".join(links)
+
+
+def _is_ios(request: Request) -> bool:
+    agent = request.headers.get("user-agent", "")
+    return any(device in agent for device in ("iPhone", "iPad", "iPod"))
+
+
+def _app_url(league_id: uuid.UUID, *, ios: bool = False) -> str:
+    """An Android intent link (opens the app on the league, or Google Play when it isn't installed),
+    or on iOS the app's own URL scheme (Universal Links already open the app when it is installed)."""
+    if ios:
+        return f"sportspot://leagues/{league_id}"
     package = get_settings().android_package_name
     fallback = quote(_store_url(), safe="")
     return (
@@ -91,9 +109,9 @@ def _page(title: str, subtitle: str, actions: str, status_code: int = 200) -> HT
     response_class=HTMLResponse,
     dependencies=[Depends(RateLimit("league_share_page", limit=300, window_seconds=3600))],
 )
-async def league_page(league_id: uuid.UUID, session: SessionDep) -> HTMLResponse:
+async def league_page(league_id: uuid.UUID, request: Request, session: SessionDep) -> HTMLResponse:
     league = await session.scalar(select(League).where(League.id == league_id, League.is_public.is_(True)))
-    store = f'<a class="alt" href="{html.escape(_store_url())}">Get SportSpot on Google Play</a>'
+    store = _store_links()
     if league is None:
         return _page("League not found", "This league doesn't exist or isn't public.", store, status_code=404)
     teams = await session.scalar(select(func.count()).where(Team.league_id == league.id)) or 0
@@ -101,7 +119,9 @@ async def league_page(league_id: uuid.UUID, session: SessionDep) -> HTMLResponse
     if league.season:
         parts.append(league.season)
     parts.append(f"{teams} team" if teams == 1 else f"{teams} teams")
-    actions = f'<a class="btn" href="{html.escape(_app_url(league.id))}">Open in the app</a>{store}'
+    actions = (
+        f'<a class="btn" href="{html.escape(_app_url(league.id, ios=_is_ios(request)))}">Open in the app</a>{store}'
+    )
     return _page(league.name, " · ".join(parts), actions)
 
 
@@ -122,3 +142,12 @@ async def asset_links() -> JSONResponse:
             }
         )
     return JSONResponse(statements, headers={"cache-control": "public, max-age=3600"})
+
+
+@router.get("/.well-known/apple-app-site-association")
+async def apple_app_site_association() -> JSONResponse:
+    """Lets iOS open this site's /l/ links directly in the app (Universal Links). Apple's CDN fetches
+    it over HTTPS, without redirects, as JSON."""
+    app_id = get_settings().ios_app_id
+    details = [{"appIDs": [app_id], "components": [{"/": "/l/*"}]}] if app_id else []
+    return JSONResponse({"applinks": {"details": details}}, headers={"cache-control": "public, max-age=3600"})

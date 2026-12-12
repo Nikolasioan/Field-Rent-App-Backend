@@ -12,9 +12,16 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import AsyncClient
 
 from app.modules.auth.models import AuthProvider
-from app.modules.auth.providers import InvalidProviderToken, ProviderProfile, set_verifier
-from app.modules.auth.providers.facebook import FacebookVerifier
+from app.modules.auth.providers import (
+    InvalidProviderToken,
+    ProviderProfile,
+    get_limited_login_verifier,
+    set_limited_login_verifier,
+    set_verifier,
+)
+from app.modules.auth.providers.facebook import LIMITED_LOGIN_JWKS_URL, FacebookLimitedLoginVerifier, FacebookVerifier
 from app.modules.auth.providers.google import GoogleVerifier
+from app.modules.auth.providers.jwks import JwksCache
 from tests.conftest import API, last_code, last_email, mailbox, register, setup_venue
 
 GOOGLE_TOKEN = "google-token-" + "x" * 20
@@ -390,6 +397,105 @@ async def test_facebook_verifier_requires_a_token_issued_to_our_app():
     ):
         with pytest.raises(InvalidProviderToken):
             await verifier.verify(token)
+
+
+# --- Facebook Limited Login (iOS) ---------------------------------------------------------------
+
+
+def _limited_login_token(private_key: Any, kid: str = "fb-kid", **overrides: Any) -> str:
+    now = int(time.time())
+    claims = {
+        "iss": "https://www.facebook.com",
+        "aud": "1234567890",
+        "sub": "42",
+        "email": "FB@Example.com",
+        "name": "FB User",
+        "nonce": "app-nonce",
+        "iat": now,
+        "exp": now + 600,
+        **overrides,
+    }
+    return jwt.encode(claims, private_key, algorithm="RS256", headers={"kid": kid})
+
+
+@pytest.fixture
+def limited_login() -> Iterator[tuple[Any, list[str]]]:
+    """Facebook's JWKS endpoint, served locally with our own RSA key. Yields the key and the URLs
+    that were fetched."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
+    fetched: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        fetched.append(str(request.url))
+        return httpx.Response(
+            200, json={"keys": [{**jwk, "kid": "fb-kid", "alg": "RS256"}]}, headers={"cache-control": "max-age=600"}
+        )
+
+    keys = JwksCache(LIMITED_LOGIN_JWKS_URL, transport=httpx.MockTransport(handler))
+    set_limited_login_verifier(FacebookLimitedLoginVerifier(keys=keys))
+    yield key, fetched
+    set_limited_login_verifier(None)
+
+
+async def test_limited_login_verifier_checks_signature_audience_issuer_and_expiry(
+    limited_login: tuple[Any, list[str]],
+):
+    key, fetched = limited_login
+    verifier = get_limited_login_verifier()
+    profile = await verifier.verify(_limited_login_token(key))
+    assert profile.provider == AuthProvider.FACEBOOK
+    assert profile.subject == "42" and profile.email == "fb@example.com" and profile.email_verified
+    assert fetched == [LIMITED_LOGIN_JWKS_URL]
+
+    no_email = await verifier.verify(_limited_login_token(key, email=None))
+    assert no_email.email is None and not no_email.email_verified
+
+    other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    bad_tokens = [
+        _limited_login_token(other_key),  # not signed by Facebook
+        _limited_login_token(key, aud="999999"),  # issued to another app
+        _limited_login_token(key, iss="https://evil.example.com"),
+        _limited_login_token(key, exp=int(time.time()) - 3600),
+        _limited_login_token(key, kid="unknown-kid"),
+        jwt.encode({"sub": "1"}, "s" * 32, algorithm="HS256", headers={"kid": "fb-kid"}),  # alg confusion
+        "not-a-jwt",
+    ]
+    for token in bad_tokens:
+        with pytest.raises(InvalidProviderToken):
+            await verifier.verify(token)
+    assert len(fetched) == 2  # the cached keys served every check; one refresh for the unknown kid
+
+
+async def test_facebook_sign_in_and_link_with_a_limited_login_id_token(
+    client: AsyncClient, limited_login: tuple[Any, list[str]], facebook: FakeVerifier
+):
+    key, _ = limited_login
+    id_token = _limited_login_token(key, sub="fb-ios-1", email="ios@example.com")
+    resp = await client.post(f"{API}/auth/facebook", json={"id_token": id_token, "accept_terms": True})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["user"]["email"] == "ios@example.com"
+    user_id = resp.json()["user"]["id"]
+
+    # The same Facebook account through classic login (Android) reaches the same SportSpot account.
+    facebook.add(FACEBOOK_TOKEN, "fb-ios-1", "ios@example.com")
+    resp = await client.post(f"{API}/auth/facebook", json={"access_token": FACEBOOK_TOKEN})
+    assert resp.status_code == 200 and resp.json()["user"]["id"] == user_id
+
+    # Exactly one credential.
+    for body in ({}, {"access_token": FACEBOOK_TOKEN, "id_token": id_token}):
+        assert (await client.post(f"{API}/auth/facebook", json=body)).status_code == 422
+    forged = _limited_login_token(rsa.generate_private_key(public_exponent=65537, key_size=2048))
+    assert (await client.post(f"{API}/auth/facebook", json={"id_token": forged})).status_code == 401
+
+    # Linking from an existing account works with an ID token too.
+    player = await register(client)
+    resp = await client.post(
+        f"{API}/me/identities/facebook",
+        headers=player["headers"],
+        json={"id_token": _limited_login_token(key, sub="fb-ios-2", email=None)},
+    )
+    assert resp.status_code == 200, resp.text
 
 
 async def test_mailbox_is_clean_between_tests():

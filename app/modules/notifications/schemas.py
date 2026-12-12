@@ -7,13 +7,14 @@ from pydantic import Field, StringConstraints
 from app.core.schemas import RequestModel, ResponseModel
 from app.modules.notifications.catalog import Category
 
-# FCM registration tokens are ~160 characters of [A-Za-z0-9_:-]; anything else is not a token.
+# FCM registration tokens (Android and iOS alike: the iOS app registers its APNs token with Firebase
+# and sends the FCM token) are ~160 characters of [A-Za-z0-9_:-]; anything else is not a token.
 PushToken = Annotated[str, StringConstraints(min_length=32, max_length=512, pattern=r"^[A-Za-z0-9_:\-]+$")]
 
 
 class DeviceIn(RequestModel):
     token: PushToken
-    platform: Literal["android"] = "android"
+    platform: Literal["android", "ios"] = "android"
     app_version: Annotated[str, StringConstraints(max_length=32)] | None = None
     # IANA name of the phone's time zone ("Europe/Athens"), for quiet hours.
     timezone: Annotated[str, StringConstraints(max_length=64, pattern=r"^[A-Za-z0-9_+\-/]+$")] | None = None

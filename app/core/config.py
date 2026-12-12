@@ -1,5 +1,6 @@
 """Application settings, loaded from environment variables (and an optional .env file)."""
 
+import re
 from enum import StrEnum
 from functools import lru_cache
 
@@ -47,9 +48,12 @@ class Settings(BaseSettings):
     email_code_resend_seconds: int = 60  # minimum time between two codes of the same kind
 
     # --- Social sign-in -----------------------------------------------------------------------
-    # OAuth client IDs whose Google ID tokens are accepted: the *Web application* client ID that the
-    # app passes to Credential Manager as serverClientId. JSON list, e.g. ["123-abc.apps.googleusercontent.com"].
+    # OAuth client IDs whose Google ID tokens are accepted (the token's audience): the *Web
+    # application* client ID that the Android app passes to Credential Manager as serverClientId, and
+    # the *iOS* client ID that the iOS app signs in with (its token's audience is the iOS client).
+    # JSON list, e.g. ["123-web.apps.googleusercontent.com", "123-ios.apps.googleusercontent.com"].
     google_client_ids: list[str] = Field(default_factory=list)
+    # Also the audience of Facebook Limited Login ID tokens (iOS), which need no app secret.
     facebook_app_id: str | None = None
     facebook_app_secret: SecretStr | None = None
     facebook_graph_version: str = "v24.0"
@@ -120,12 +124,40 @@ class Settings(BaseSettings):
     android_app_link_fingerprints: list[str] = Field(default_factory=list)
     play_integrity_max_age_seconds: int = 120
 
+    # --- iOS app ------------------------------------------------------------------------------------
+    # Apple Developer Team ID (10 characters, Membership details). Enables App Attest checks (the iOS
+    # counterpart of Play Integrity, under the same PLAY_INTEGRITY_MODE) and Universal Links. Empty:
+    # iOS integrity proofs can't be checked and are let through (logged), like a Google outage.
+    apple_team_id: str | None = None
+    ios_bundle_id: str = "com.sportspot.app"
+    # Accept attestations from development builds (Xcode, the aps-environment "development"
+    # entitlement). Keep false in production: only App Store and TestFlight builds then pass.
+    app_attest_allow_development: bool = False
+    # The App Store page, e.g. https://apps.apple.com/app/id1234567890. Shown on shared league pages.
+    ios_app_store_url: str | None = None
+
+    @field_validator("apple_team_id")
+    @classmethod
+    def _check_team_id(cls, v: str | None) -> str | None:
+        v = (v or "").strip().upper() or None
+        if v is not None and not re.fullmatch(r"[A-Z0-9]{10}", v):
+            raise ValueError("APPLE_TEAM_ID is the 10-character Team ID from the Apple Developer account")
+        return v
+
     @field_validator("play_integrity_mode")
     @classmethod
     def _check_integrity_mode(cls, v: str) -> str:
         v = v.strip().lower()
         if v not in ("off", "monitor", "enforce"):
             raise ValueError("PLAY_INTEGRITY_MODE must be off, monitor or enforce")
+        return v
+
+    @field_validator("ios_app_store_url")
+    @classmethod
+    def _check_app_store_url(cls, v: str | None) -> str | None:
+        v = (v or "").strip() or None
+        if v is not None and not v.startswith("https://"):
+            raise ValueError("IOS_APP_STORE_URL must be an https:// link")
         return v
 
     @field_validator("currency")
@@ -149,6 +181,8 @@ class Settings(BaseSettings):
                 raise ValueError("A real email provider (SMTP_HOST) is required in production")
             if self.play_integrity_mode != "off" and not self.google_service_account_configured:
                 raise ValueError("PLAY_INTEGRITY_MODE needs a Google service account to decode tokens")
+            if self.app_attest_allow_development:
+                raise ValueError("APP_ATTEST_ALLOW_DEVELOPMENT can't be on in production")
         return self
 
     @property
@@ -162,6 +196,11 @@ class Settings(BaseSettings):
     @property
     def facebook_enabled(self) -> bool:
         return bool(self.facebook_app_id and self.facebook_app_secret)
+
+    @property
+    def ios_app_id(self) -> str | None:
+        """The App ID ("TEAMID.bundle.id") that App Attest keys and Universal Links are bound to."""
+        return f"{self.apple_team_id}.{self.ios_bundle_id}" if self.apple_team_id else None
 
     @property
     def google_service_account_configured(self) -> bool:

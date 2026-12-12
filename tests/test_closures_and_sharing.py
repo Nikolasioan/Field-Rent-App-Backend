@@ -3,9 +3,11 @@ account deletion dropping follows, and public share links for leagues."""
 
 from typing import Any
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select
 
+from app.core.config import get_settings
 from app.core.database import SessionFactory
 from app.modules.leagues.models import LeagueFollow, TeamFollow
 from app.modules.notifications.models import Notification
@@ -202,3 +204,28 @@ async def test_share_links(client: AsyncClient) -> None:
     assert (await client.get("/l/not-an-id")).status_code == 422
 
     assert (await client.get("/.well-known/assetlinks.json")).json() == []
+    assert (await client.get("/.well-known/apple-app-site-association")).json() == {"applinks": {"details": []}}
+    assert "App Store" not in page.text  # no App Store link until IOS_APP_STORE_URL is set
+
+
+async def test_share_links_on_ios(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "apple_team_id", "ABCDE12345")
+    monkeypatch.setattr(settings, "ios_app_store_url", "https://apps.apple.com/app/id1234567890")
+
+    association = await client.get("/.well-known/apple-app-site-association")
+    assert association.status_code == 200 and association.headers["content-type"] == "application/json"
+    assert association.json() == {
+        "applinks": {"details": [{"appIDs": ["ABCDE12345.com.sportspot.app"], "components": [{"/": "/l/*"}]}]}
+    }
+
+    org = await register(client)
+    league = await make_league(client, org["headers"], teams=2)
+    iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148"
+    page = await client.get(f"/l/{league['id']}", headers={"User-Agent": iphone})
+    assert f'href="sportspot://leagues/{league["id"]}"' in page.text
+    assert 'href="https://apps.apple.com/app/id1234567890">Download on the App Store' in page.text
+    assert "Google Play" in page.text and "User-Agent" in page.headers["vary"]
+
+    android = await client.get(f"/l/{league['id']}", headers={"User-Agent": "Mozilla/5.0 (Linux; Android 16)"})
+    assert f"intent://leagues/{league['id']}#Intent" in android.text

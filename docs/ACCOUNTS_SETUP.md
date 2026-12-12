@@ -32,7 +32,8 @@ issuer and expiry. An email is only trusted when Google says it is verified.
    publish it before going live.
 3. *Clients > Create client*, type **Web application**, name it "SportSpot backend". No redirect
    URIs are needed. Copy its client ID: it goes into **both** `GOOGLE_CLIENT_IDS` (backend) and
-   `GOOGLE_WEB_CLIENT_ID` (app).
+   `GOOGLE_WEB_CLIENT_ID` (app). For the iOS app, also create an **iOS** client and add its ID to
+   `GOOGLE_CLIENT_IDS` (see [IOS_SETUP.md](IOS_SETUP.md)).
 4. *Clients > Create client*, type **Android**, for each build you install:
    - Debug: package `com.sportspot.app.debug`, SHA-1 of the debug keystore
      (`keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android`,
@@ -68,6 +69,9 @@ automatically, because Google verifies emails).
    testers) can sign in. Switch it to **Live** after the business verification Meta asks for.
 7. Facebook requires a data-deletion URL or callback. Account deletion is available in the app
    (*Profile > Delete account*); link a page explaining that in *Settings > Basic > Data deletion*.
+
+The iOS app may send a Limited Login `id_token` instead of an access token; see
+[IOS_SETUP.md](IOS_SETUP.md).
 
 `FACEBOOK_GRAPH_VERSION` (default `v24.0`) only needs changing when Meta retires that version.
 

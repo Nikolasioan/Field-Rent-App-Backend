@@ -191,6 +191,15 @@ Release builds only talk HTTPS to `https://api.sportspot.app/api/v1/` (change it
 To sign a release, create `android/keystore.properties` (ignored by git) with
 `storeFile`, `storePassword`, `keyAlias` and `keyPassword`.
 
+### iOS
+
+The iOS app (SwiftUI, separate repository) uses this same API. Its server-side pieces: push through
+FCM with an APNs alert (`"platform": "ios"` on device registration), App Attest as the iOS side of
+`PLAY_INTEGRITY_MODE`, Universal Links (`/.well-known/apple-app-site-association`), Google sign-in
+with the iOS OAuth client and Facebook Limited Login (`id_token`). Settings: `APPLE_TEAM_ID`,
+`IOS_BUNDLE_ID`, `APP_ATTEST_ALLOW_DEVELOPMENT`, `IOS_APP_STORE_URL`, plus the iOS client ID in
+`GOOGLE_CLIENT_IDS`. See [docs/IOS_SETUP.md](docs/IOS_SETUP.md).
+
 ## Stripe setup
 
 1. Create a Stripe account and copy the **test** keys into `.env`
